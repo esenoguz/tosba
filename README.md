@@ -4,7 +4,9 @@ Tosba, küçük arkadaş grupları için Rust ile geliştirilmiş bir sesli sohb
 
 ## Windows için indir
 
-[Son sürüm](https://github.com/esenoguz/tosba/releases/latest) sayfasından **Tosba-Client-Windows-x64.msi** ile kurulum yapabilir veya **Tosba-Client-Windows-x64.zip** dosyasını bir klasöre çıkarıp **Tosba.exe** uygulamasını çalıştırabilirsin.
+[Tosba’yı doğrudan indir ve çalıştır](https://github.com/esenoguz/tosba/releases/latest/download/Tosba-Client-Windows-x64.exe) veya [MSI ile kur](https://github.com/esenoguz/tosba/releases/latest/download/Tosba-Client-Windows-x64.msi). Otomatik güncelleme için EXE dosyasını yazma iznin olan bir klasörde çalıştır.
+
+v0.6.0 kullanıyorsan Tosba’yı tepsiden tamamen kapat ve güncel sürümü bir kez elle indir. Eski istemci girişte sunucunun gönderdiği rol bilgisini okuyamıyor.
 
 Hazır Windows paketi projenin canlı sunucusuna bağlanır. Genel kanalda paylaştıklarını diğer katılımcılar görebilir.
 
