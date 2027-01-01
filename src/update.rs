@@ -303,7 +303,7 @@ async fn live_signed_release() -> Result<()> {
     assert!(verify(&json, "0.0.0", &path)?);
     assert_eq!(
         std::fs::read(&path)?,
-        std::fs::read("target/release/ses.exe")?
+        std::fs::read("target/release/tosba.exe")?
     );
     std::fs::remove_file(&path)?;
     assert!(!download(&json, env!("CARGO_PKG_VERSION"), &path).await?);

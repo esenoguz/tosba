@@ -3,7 +3,7 @@ use super::*;
 use crate::settings::Settings;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
-const CLASS: *const u16 = w!("SES.VoiceOverlay");
+const CLASS: *const u16 = w!("Tosba.VoiceOverlay");
 const CLEAR: u32 = 0x010103;
 const GAP: i32 = 10;
 const MARGIN: i32 = 16;
@@ -102,7 +102,7 @@ impl Overlay {
         self.hwnd = CreateWindowExW(
             WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
             CLASS,
-            w!("SES"),
+            w!("Tosba"),
             WS_POPUP,
             0,
             0,

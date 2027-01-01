@@ -5,8 +5,24 @@ use dropdown::Dropdown;
 use settings::Settings;
 use std::time::Instant;
 const CORNERS: [&str; 4] = ["Sol üst", "Sağ üst", "Sol alt", "Sağ alt"];
-const COLLECTIONS: [&str; 4] = ["Maskotlar", "Oyuncaklar", "Piksel", "Siber"];
-const AVATARS_PER_PAGE: usize = 25;
+const COLLECTIONS: [&str; 7] = [
+    "Maskotlar",
+    "Low Poly",
+    "Piksel",
+    "Siber",
+    "Low Poly 2",
+    "Anime 1",
+    "Anime 2",
+];
+const RANGES: [std::ops::Range<usize>; COLLECTIONS.len()] = [
+    0..25,
+    25..50,
+    50..75,
+    75..100,
+    100..130,
+    130..155,
+    155..super::photos::COUNT,
+];
 const GALLERY: usize = 6;
 const SECTIONS: [(&str, &str); 7] = [
     ("Hesabım", "\u{e77b}"),
@@ -145,9 +161,8 @@ impl Prefs {
         // Keep images for the visible collection only. Mouse hover repaints
         // the preferences pane frequently, even while a call is active.
         if self.tab == GALLERY && self.thumbnails.is_empty() {
-            let start = self.collection * AVATARS_PER_PAGE;
-            self.thumbnails
-                .extend((start..start + AVATARS_PER_PAGE).map(super::photos::gamer));
+            let range = RANGES[self.collection].clone();
+            self.thumbnails.extend(range.map(super::photos::gamer));
         }
         let (side, x, y, b) = metrics(w, h);
         let l = side - 202;
@@ -184,7 +199,7 @@ impl Prefs {
         txt(
             f.small,
             MUTED,
-            concat!("SES   •   ", env!("CARGO_PKG_VERSION")),
+            concat!("Tosba   •   ", env!("CARGO_PKG_VERSION")),
             l + 10,
             rule_y + 9,
             166,
@@ -317,7 +332,7 @@ impl Prefs {
                 );
                 toggle(
                     Startup,
-                    "Windows açıldığında SES’i başlat",
+                    "Windows açıldığında Tosba’yı başlat",
                     x,
                     288,
                     b,
@@ -325,7 +340,7 @@ impl Prefs {
                 );
                 toggle(Tray, "Sistem tepsisine küçült", x, 345, b, s.tray);
                 hint(
-                    "Küçültünce sesli görüşmen sürer. Pencereyi × ile kapatırsan SES kapanır.",
+                    "Küçültünce sesli görüşmen sürer. Pencereyi × ile kapatırsan Tosba kapanır.",
                     387,
                 );
             }
@@ -637,7 +652,14 @@ impl Prefs {
             GALLERY => {
                 let count = rect(x + 101, y + 23, 42, 23);
                 panel(dc, count, LINE, 11);
-                draw(dc, f.small, TEXT, "100", count, LINE_TEXT | DT_CENTER);
+                draw(
+                    dc,
+                    f.small,
+                    TEXT,
+                    &super::photos::COUNT.to_string(),
+                    count,
+                    LINE_TEXT | DT_CENTER,
+                );
                 let header = y + 72;
                 panel(dc, rect(x, header, b, 40), DEEP, 8);
                 for (index, label) in COLLECTIONS.iter().enumerate() {
@@ -654,25 +676,42 @@ impl Prefs {
                     } else {
                         MUTED
                     };
-                    draw(dc, f.strong, color, label, r, LINE_TEXT | DT_CENTER);
+                    let label = if section < 94 {
+                        match index {
+                            0 => "Maskot",
+                            1 => "Poly 1",
+                            4 => "Poly 2",
+                            _ => *label,
+                        }
+                    } else {
+                        *label
+                    };
+                    let font = if section < 94 { f.small } else { f.strong };
+                    draw(dc, font, color, label, r, LINE_TEXT | DT_CENTER);
                     if !active
                         && self
                             .selected_avatar
-                            .is_some_and(|id| id / AVATARS_PER_PAGE == index)
+                            .is_some_and(|id| RANGES[index].contains(&id))
                     {
-                        panel(dc, rect(r.right - 14, r.top + 14, 6, 6), MINT, 3);
+                        panel(
+                            dc,
+                            rect(r.left + section / 2 - 6, r.bottom - 5, 12, 3),
+                            MINT,
+                            3,
+                        );
                     }
                 }
                 let top = header + 52;
                 let row = ((h - top - 76) / 5).min(98);
-                let column = b / 5;
+                let columns = self.thumbnails.len().div_ceil(5) as i32;
+                let column = b / columns;
                 let size = (row - 16).min(column - 16).clamp(24, 76);
                 for (offset, photo) in self.thumbnails.iter().enumerate() {
-                    let index = self.collection * AVATARS_PER_PAGE + offset;
+                    let index = RANGES[self.collection].start + offset;
                     let key = Gamer(index);
                     let active = self.selected_avatar == Some(index);
-                    let cx = x + (offset as i32 % 5) * column + column / 2;
-                    let cy = top + (offset as i32 / 5) * row + row / 2;
+                    let cx = x + (offset as i32 % columns) * column + column / 2;
+                    let cy = top + (offset as i32 / columns) * row + row / 2;
                     let tile = rect(cx - column / 2 + 3, cy - row / 2 + 2, column - 6, row - 4);
                     hits.borrow_mut().push((key, tile));
                     let bg = if active {
@@ -733,10 +772,11 @@ impl Prefs {
         let mut hint = "Esc ile kaydetmeden çık".to_owned();
         if self.tab == GALLERY {
             hint = if let Some(id) = self.selected_avatar {
+                let page = RANGES.iter().position(|r| r.contains(&id)).unwrap();
                 format!(
                     "Seçimin   •   {} {:02}",
-                    COLLECTIONS[id / AVATARS_PER_PAGE],
-                    id % AVATARS_PER_PAGE + 1
+                    COLLECTIONS[page],
+                    id - RANGES[page].start + 1
                 )
             } else {
                 "Bir avatar seçip Kaydet’e tıkla.".into()
@@ -1154,8 +1194,8 @@ impl Ui {
             for i in 0..SECTIONS.len() {
                 self.activate(Tab(i), 0);
                 if i == GALLERY {
-                    self.activate(Collection(0), 0);
-                    self.activate(Gamer(12), 0);
+                    self.activate(Collection(5), 0);
+                    self.activate(Gamer(130), 0);
                 }
                 let mut guard = self.prefs.borrow_mut();
                 let p = guard.as_mut().unwrap();
@@ -1217,9 +1257,8 @@ impl Ui {
                         let mut guard = self.prefs.borrow_mut();
                         let p = guard.as_mut().unwrap();
                         p.paint(dc, &Fonts::new(96), w, h);
-                        ensure!(p.thumbnails.len() == AVATARS_PER_PAGE, "avatar count");
-                        for offset in 0..AVATARS_PER_PAGE {
-                            let index = page * AVATARS_PER_PAGE + offset;
+                        ensure!(p.thumbnails.len() == RANGES[page].len(), "avatar count");
+                        for index in RANGES[page].clone() {
                             let (_, r) = p
                                 .hits
                                 .iter()
@@ -1233,7 +1272,7 @@ impl Ui {
                             );
                         }
                         drop(guard);
-                        let index = page * AVATARS_PER_PAGE + 24;
+                        let index = RANGES[page].end - 1;
                         self.activate(Gamer(index), 0);
                         let guard = self.prefs.borrow();
                         let p = guard.as_ref().unwrap();

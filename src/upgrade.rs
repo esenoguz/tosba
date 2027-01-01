@@ -51,7 +51,7 @@ fn identity(path: &Path) -> Result<[u32; 3]> {
 fn sibling(exe: &Path, suffix: &str) -> PathBuf {
     let mut name = std::ffi::OsString::from(".");
     name.push(exe.file_name().unwrap());
-    name.push(".ses-");
+    name.push(".tosba-");
     name.push(suffix);
     exe.with_file_name(name)
 }
@@ -180,7 +180,7 @@ fn swap(
 }
 
 fn apply(relaunch: bool) -> Result<bool> {
-    let (exe, id) = RUNNING.get().context("SES yolu bulunamadı")?;
+    let (exe, id) = RUNNING.get().context("Tosba yolu bulunamadı")?;
     let pending = sibling(exe, "pending");
     let candidate = pending.join("next.exe");
     if !candidate.try_exists()? {
@@ -198,7 +198,7 @@ fn apply(relaunch: bool) -> Result<bool> {
         return Ok(false);
     }
     // Another installer or another running instance may have replaced us.
-    ensure!(identity(exe)? == *id, "SES dosyası değişti");
+    ensure!(identity(exe)? == *id, "Tosba dosyası değişti");
     let backup = sibling(exe, &format!("{CURRENT}.bak"));
     swap(exe, &candidate, &backup, || {
         ensure!(update::verify(&json, CURRENT, exe)?);
@@ -238,7 +238,7 @@ mod tests {
     fn updater_preserves_backup_and_rolls_back_failed_launch() -> Result<()> {
         let dir = env::temp_dir().join(format!("ses-swap-{:x}", rand::random::<u128>()));
         fs::create_dir(&dir)?;
-        let exe = dir.join("SES.exe");
+        let exe = dir.join("Tosba.exe");
         let next = dir.join("next.exe");
         let backup = sibling(&exe, "test.bak");
         fs::write(&exe, b"old")?;

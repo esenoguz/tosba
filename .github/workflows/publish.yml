@@ -1,4 +1,4 @@
-name: SES Windows Update
+name: Tosba Windows Update
 on:
   release:
     types: [published]
@@ -12,7 +12,7 @@ permissions:
 concurrency: ses-windows-update
 jobs:
   publish:
-    if: github.repository == 'esenoguz/SES' && !github.event.release.prerelease
+    if: github.repository == 'esenoguz/tosba' && !github.event.release.prerelease
     runs-on: ubuntu-latest
     timeout-minutes: 8
     env:
@@ -33,11 +33,11 @@ jobs:
           python3 - <<'PY'
           import zipfile
           with zipfile.ZipFile("Arkadasina-Gonder.zip") as z:
-              if z.namelist() != ["SES.exe"] or z.getinfo("SES.exe").file_size > 40*1024*1024:
-                  raise ValueError("Paket tek bir SES.exe içermeli")
-              z.extract("SES.exe")
+              if z.namelist() != ["Tosba.exe"] or z.getinfo("Tosba.exe").file_size > 40*1024*1024:
+                  raise ValueError("Paket tek bir Tosba.exe içermeli")
+              z.extract("Tosba.exe")
           PY
-      - name: İmzala ve SES sunucusuna yükle
+      - name: İmzala ve Tosba sunucusuna yükle
         env:
           SES_UPDATE_SIGNING_KEY: ${{ secrets.SES_UPDATE_SIGNING_KEY }}
         run: node deploy/publish.cjs

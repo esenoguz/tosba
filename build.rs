@@ -11,11 +11,11 @@ fn resource(out: &mut Vec<u8>, kind: u16, id: u16, bytes: &[u8]) {
     }
 }
 fn main() {
-    println!("cargo:rerun-if-changed=src/ses.ico");
+    println!("cargo:rerun-if-changed=src/tosba.ico");
     if env::var("CARGO_CFG_TARGET_OS").unwrap() != "windows" {
         return;
     }
-    let ico = fs::read("src/ses.ico").unwrap();
+    let ico = fs::read("src/tosba.ico").unwrap();
     let mut group = ico[..6].to_vec();
     let mut out = Vec::new();
     resource(&mut out, 0, 0, &[]);
@@ -28,7 +28,7 @@ fn main() {
         group.extend(id.to_le_bytes());
     }
     resource(&mut out, 14, 1, &group);
-    let file = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("ses.res");
+    let file = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("tosba.res");
     fs::write(&file, out).unwrap();
-    println!("cargo:rustc-link-arg-bin=ses={}", file.display());
+    println!("cargo:rustc-link-arg-bin=tosba={}", file.display());
 }

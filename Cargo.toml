@@ -1,10 +1,10 @@
 [package]
-name = "ses"
-version = "0.5.0"
+name = "tosba"
+version = "0.6.0"
 edition = "2024"
 publish = false
-include = ["src/**/*.rs", "src/server.der", "src/update-key.der", "src/avatars.rgb", "src/ses.ico", "build.rs", "Cargo.toml", "Cargo.lock"]
-default-run = "ses"
+include = ["src/**/*.rs", "src/server.der", "src/update-key.der", "src/avatars.rgb", "src/tosba.ico", "build.rs", "Cargo.toml", "Cargo.lock"]
+default-run = "tosba"
 
 [dependencies]
 anyhow = "1"

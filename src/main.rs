@@ -11,7 +11,11 @@ mod update;
 mod upgrade;
 mod wire;
 fn main() -> anyhow::Result<()> {
-    std::hint::black_box(concat!("SES-WIN-VERSION=", env!("CARGO_PKG_VERSION"), "\0"));
+    std::hint::black_box(concat!(
+        "TOSBA-WIN-VERSION=",
+        env!("CARGO_PKG_VERSION"),
+        "\0"
+    ));
     if crate::upgrade::startup() {
         return Ok(());
     }

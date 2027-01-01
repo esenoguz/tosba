@@ -257,15 +257,16 @@ fn thumbnail_is_fixed_size_and_round_trips() -> Result<()> {
     Ok(())
 }
 
+pub const COUNT: usize = 180;
 pub fn gamer(index: usize) -> String {
     const STRIDE: usize = 64 * 64 * 3;
-    static DATA: &[u8; 100 * STRIDE] = include_bytes!("../avatars.rgb");
+    static DATA: &[u8; COUNT * STRIDE] = include_bytes!("../avatars.rgb");
     STANDARD.encode(&DATA[index * STRIDE..(index + 1) * STRIDE])
 }
 
 #[test]
 fn unique_gamer_avatars() {
-    let all: std::collections::HashSet<_> = (0..100).map(gamer).collect();
-    assert_eq!(all.len(), 100);
+    let all: std::collections::HashSet<_> = (0..COUNT).map(gamer).collect();
+    assert_eq!(all.len(), COUNT);
     assert!(all.iter().all(|v| pixels(v).is_some()));
 }

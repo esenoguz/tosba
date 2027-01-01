@@ -864,7 +864,7 @@ impl Ui {
         let sample = CreateWindowExW(
             0,
             w!("STATIC"),
-            w!("SES preview test"),
+            w!("Tosba preview test"),
             WS_POPUP,
             0,
             0,

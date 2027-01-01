@@ -117,7 +117,7 @@ struct Stored {
 
 fn path() -> Result<PathBuf> {
     let local = env::var_os("LOCALAPPDATA").context("Yerel uygulama klasörü bulunamadı")?;
-    Ok(PathBuf::from(local).join("SES").join("settings.json"))
+    Ok(PathBuf::from(local).join("Tosba").join("settings.json"))
 }
 
 fn read() -> Result<Stored> {
@@ -153,7 +153,7 @@ fn dpapi(bytes: &[u8], protect: bool) -> Result<Vec<u8>> {
         let ok = if protect {
             CryptProtectData(
                 &input,
-                w!("SES"),
+                w!("Tosba"),
                 null(),
                 null(),
                 null(),
@@ -201,7 +201,7 @@ pub fn remembered_password() -> String {
 
 fn set_startup(enabled: bool) -> Result<()> {
     let run = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
-    let value = w!("SESVoice");
+    let value = w!("Tosba");
     let status = if enabled {
         let exe = env::current_exe()?;
         let mut command = vec![b'"' as u16];

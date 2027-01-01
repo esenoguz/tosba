@@ -94,7 +94,7 @@ unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         let menu = &*(lp as *const TrayMenu);
         let s = |n| scaled(n, menu.dpi);
         let bounds = menu.bounds;
-        SetWindowTextW(hwnd, w!("SES"));
+        SetWindowTextW(hwnd, w!("Tosba"));
         SetWindowPos(
             hwnd,
             HWND_TOPMOST,
@@ -108,8 +108,10 @@ unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         if !region.is_null() && SetWindowRgn(hwnd, region, 1) == 0 {
             DeleteObject(region);
         }
-        for (id, top, label) in [(OPEN_SES, 7, w!("SES’i aç")), (EXIT_SES, 54, w!("Çıkış"))]
-        {
+        for (id, top, label) in [
+            (OPEN_SES, 7, w!("Tosba’yı aç")),
+            (EXIT_SES, 54, w!("Çıkış")),
+        ] {
             let button = CreateWindowExW(
                 0,
                 w!("BUTTON"),
@@ -174,7 +176,7 @@ unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             let (label, icon) = if exit {
                 ("Çıkış", "\u{e7e8}")
             } else {
-                ("SES’i aç", "\u{e8a7}")
+                ("Tosba’yı aç", "\u{e8a7}")
             };
             draw(
                 dc,
@@ -236,7 +238,7 @@ impl Ui {
             hIcon: LoadIconW(GetModuleHandleW(null()), 1 as _),
             ..Default::default()
         };
-        let tip = wide("SES • Açmak için tıkla");
+        let tip = wide("Tosba • Açmak için tıkla");
         data.szTip[..tip.len()].copy_from_slice(&tip);
         Shell_NotifyIconW(command, &data) != 0
     }

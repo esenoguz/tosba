@@ -1,23 +1,23 @@
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
-  <Package Name="SES" Manufacturer="SES" Version="0.5.0" Scope="perUser"
-           UpgradeCode="5DF0AA89-DA72-4B65-A104-07C68D51B431">
-    <MajorUpgrade DowngradeErrorMessage="Daha yeni bir SES sürümü yüklü." />
+  <Package Name="Tosba" Manufacturer="Tosba" Version="0.6.0" Scope="perUser"
+           UpgradeCode="28D990F6-BFFA-48F1-81C7-0E8577D768E8">
+    <MajorUpgrade DowngradeErrorMessage="Daha yeni bir Tosba sürümü yüklü." />
     <MediaTemplate EmbedCab="yes" />
-    <Icon Id="SES.ico" SourceFile="src\ses.ico" />
-    <Property Id="ARPPRODUCTICON" Value="SES.ico" />
+    <Icon Id="Tosba.ico" SourceFile="src\tosba.ico" />
+    <Property Id="ARPPRODUCTICON" Value="Tosba.ico" />
     <StandardDirectory Id="LocalAppDataFolder">
-      <Directory Id="SesInstall" Name="SES">
-        <Component Id="Client" Guid="6651FEE9-E623-40DC-AFBE-CE7B31608282">
-          <File Id="SesApp" Source="target\release\ses.exe" Name="SES.exe"/>
-          <Shortcut Id="StartShortcut" Directory="ProgramMenuFolder" Name="SES"
-                    Target="[#SesApp]" WorkingDirectory="SesInstall" Icon="SES.ico" />
-          <RemoveFolder Id="RemoveSES" On="uninstall"/>
-          <RegistryValue Root="HKCU" Key="Software\SES" Name="Installed" Type="integer" Value="1" KeyPath="yes"/>
+      <Directory Id="TosbaInstall" Name="Tosba">
+        <Component Id="Client" Guid="C6634F1B-2944-42D9-A493-D0BDCCFC4470">
+          <File Id="TosbaApp" Source="target\release\tosba.exe" Name="Tosba.exe"/>
+          <Shortcut Id="StartShortcut" Directory="ProgramMenuFolder" Name="Tosba"
+                    Target="[#TosbaApp]" WorkingDirectory="TosbaInstall" Icon="Tosba.ico" />
+          <RemoveFolder Id="RemoveTosba" On="uninstall"/>
+          <RegistryValue Root="HKCU" Key="Software\Tosba" Name="Installed" Type="integer" Value="1" KeyPath="yes"/>
         </Component>
       </Directory>
     </StandardDirectory>
     <StandardDirectory Id="ProgramMenuFolder"/>
-    <Feature Id="SES" Title="SES">
+    <Feature Id="Tosba" Title="Tosba">
       <ComponentRef Id="Client"/>
     </Feature>
   </Package>

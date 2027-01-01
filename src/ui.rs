@@ -553,7 +553,7 @@ impl Ui {
             if id == JOIN {
                 self.session_password.borrow_mut().clear();
             }
-            self.status("Bağlantı kesildi. SES’i yeniden aç.");
+            self.status("Bağlantı kesildi. Tosba’yı yeniden aç.");
             return;
         }
         if id == JOIN {
@@ -581,7 +581,7 @@ impl Ui {
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => {
                     KillTimer(self.hwnd, 1);
-                    Event::Disconnected("Bağlantı kapandı. SES’i yeniden aç.".into())
+                    Event::Disconnected("Bağlantı kapandı. Tosba’yı yeniden aç.".into())
                 }
             };
             changed = true;
@@ -770,8 +770,8 @@ unsafe fn logo(dc: HDC, fonts: &Fonts, x: i32, y: i32) {
         dc,
         fonts.display,
         TEXT,
-        "SES",
-        rect(x + 47, y - 2, 80, 38),
+        "Tosba",
+        rect(x + 47, y - 2, 105, 38),
         LINE_TEXT,
     );
 }
@@ -844,7 +844,7 @@ impl Ui {
         }
         panel(dc, card, LINE, 14);
         panel(dc, rect(x + 1, y + 1, 390, card.bottom - y - 2), PANEL, 13);
-        logo(dc, fonts, x + 148, y + 17);
+        logo(dc, fonts, x + 137, y + 17);
         let hint = if state.register {
             "Bir kullanıcı adı ve 10–128 karakterlik parola seç."
         } else {
@@ -1422,20 +1422,23 @@ impl Ui {
         let fonts = self.fonts.borrow();
         let mut state = self.state.borrow_mut();
         panel(dc, rect(0, 0, width + 1, TITLE + 1), DEEP, 0);
-        for (i, h) in [4, 10, 14, 8, 4].into_iter().enumerate() {
-            panel(
-                dc,
-                rect(10 + 3 * i as i32, (TITLE - h) / 2, 2, h),
-                rgb(0x949cf7),
-                0,
-            );
-        }
+        DrawIconEx(
+            dc,
+            8,
+            (TITLE - 20) / 2,
+            LoadIconW(GetModuleHandleW(null()), 1 as _),
+            20,
+            20,
+            0,
+            null_mut(),
+            DI_NORMAL,
+        );
         draw(
             dc,
             fonts.small,
             MUTED,
-            "SES",
-            rect(31, 0, 60, TITLE),
+            "Tosba",
+            rect(34, 0, 74, TITLE),
             LINE_TEXT,
         );
         SetViewportOrgEx(dc, 0, scaled(TITLE, self.dpi.get()), null_mut());
@@ -1724,10 +1727,10 @@ pub fn run(bridge: Bridge) -> Result<()> {
             lpfnWndProc: Some(window_proc),
             hInstance: instance,
             hCursor: LoadCursorW(null_mut(), IDC_ARROW),
-            lpszClassName: w!("SES.MainWindow"),
+            lpszClassName: w!("Tosba.MainWindow"),
             ..Default::default()
         };
-        ensure!(RegisterClassW(&class) != 0, "SES penceresi kaydedilemedi");
+        ensure!(RegisterClassW(&class) != 0, "Tosba penceresi kaydedilemedi");
         let dpi = GetDpiForSystem() as i32;
         let mut work = RECT::default();
         SystemParametersInfoW(SPI_GETWORKAREA, 0, (&mut work as *mut RECT).cast(), 0);
@@ -1736,7 +1739,7 @@ pub fn run(bridge: Bridge) -> Result<()> {
         let hwnd = CreateWindowExW(
             0,
             class.lpszClassName,
-            w!("SES"),
+            w!("Tosba"),
             WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
             (work.left + work.right - width) / 2,
             (work.top + work.bottom - height) / 2,
@@ -1747,7 +1750,7 @@ pub fn run(bridge: Bridge) -> Result<()> {
             instance,
             null(),
         );
-        ensure!(!hwnd.is_null(), "SES penceresi açılamadı");
+        ensure!(!hwnd.is_null(), "Tosba penceresi açılamadı");
         let dark = 1i32;
         DwmSetWindowAttribute(
             hwnd,

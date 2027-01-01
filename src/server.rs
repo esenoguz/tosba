@@ -738,7 +738,7 @@ pub async fn run() -> Result<()> {
             name TEXT NOT NULL,
             invite TEXT NOT NULL UNIQUE
         );
-        INSERT OR IGNORE INTO spaces(id,name,invite) VALUES(1,'SES','');
+        INSERT OR IGNORE INTO spaces(id,name,invite) VALUES(1,'Tosba','');
         CREATE TABLE IF NOT EXISTS space_members(
             name_key TEXT NOT NULL REFERENCES accounts(name_key) ON UPDATE CASCADE ON DELETE CASCADE,
             space_id INTEGER NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,

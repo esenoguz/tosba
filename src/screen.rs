@@ -627,7 +627,7 @@ fn consume(rx: Receiver<Vec<u8>>, stopped: Receiver<()>) -> Result<()> {
             lpfnWndProc: Some(window_proc),
             hInstance: GetModuleHandleW(null()),
             hCursor: LoadCursorW(null_mut(), IDC_ARROW),
-            lpszClassName: w!("SES.Yayin"),
+            lpszClassName: w!("Tosba.Yayin"),
             ..Default::default()
         };
         // Registration is process-wide. Reopening the viewer reuses the class.
@@ -635,7 +635,7 @@ fn consume(rx: Receiver<Vec<u8>>, stopped: Receiver<()>) -> Result<()> {
         CreateWindowExW(
             0,
             class.lpszClassName,
-            w!("SES • Ekran paylaşımı"),
+            w!("Tosba • Ekran paylaşımı"),
             WS_OVERLAPPEDWINDOW | WS_VISIBLE,
             CW_USEDEFAULT,
             CW_USEDEFAULT,

@@ -4,11 +4,11 @@ const https = require('node:https');
 const { TAG, SES_UPDATE_SIGNING_KEY } = process.env;
 if (!/^v\d+\.\d+\.\d+$/.test(TAG)) throw Error('Geçersiz etiket');
 const version = TAG.slice(1);
-const body = fs.readFileSync('SES.exe');
+const body = fs.readFileSync('Tosba.exe');
 const size = body.length;
 if (size > 40*1024*1024 || body.readUInt16LE() !== 0x5a4d ||
     body.readUInt32LE(body.readUInt32LE(60)) !== 0x4550 ||
-    !body.includes(Buffer.from('SES-WIN-VERSION=' + version + '\0'))) throw Error('EXE veya sürüm hatalı');
+    !body.includes(Buffer.from('TOSBA-WIN-VERSION=' + version + '\0'))) throw Error('EXE veya sürüm hatalı');
 const key = crypto.createPrivateKey({key: Buffer.from(SES_UPDATE_SIGNING_KEY.trim(),'base64'), format:'der',type:'pkcs8'});
 const digest = crypto.createHash('sha256').update(body).digest('hex');
 const data = Buffer.from(['SES-UPDATE-v1',version,size,digest,''].join('\n'));
@@ -23,7 +23,7 @@ const req = https.request({
 }, res=>{
   res.resume();
   if(res.statusCode !== 200) throw Error('HTTP ' + res.statusCode);
-  console.log('SES ' + version + ' SHA-256 ' + digest);
+  console.log('Tosba ' + version + ' SHA-256 ' + digest);
 });
 req.setTimeout(120000,()=>req.destroy(Error('Zaman aşımı')));
 req.end(body);

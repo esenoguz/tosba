@@ -1,8 +1,8 @@
-# SES Windows güncellemeleri
+# Tosba Windows güncellemeleri
 
 1. Cargo.toml ve installer.wxs sürümlerini birlikte yükselt. Cargo.lock dosyasını güncelle. Windows testlerini çalıştır ve x64 release derle.
-2. Yalnız SES.exe içeren Arkadasina-Gonder.zip dosyasını ve kurulum paketini GitHub'da vX.Y.Z etiketli taslağa ekle. Kararlı sürüm olarak yayımla.
-3. Actions bölümünde SES Windows Update çalışmasının başarıyla bittiğini kontrol et. Gerekirse aynı etiketi Run workflow ile yeniden çalıştır. Aynı sürümün içeriği değiştirilemez. Hata düzeltmek için sürümü artır.
+2. Yalnız Tosba.exe içeren Arkadasina-Gonder.zip dosyasını ve kurulum paketini GitHub'da vX.Y.Z etiketli taslağa ekle. Kararlı sürüm olarak yayımla.
+3. Actions bölümünde Tosba Windows Update çalışmasının başarıyla bittiğini kontrol et. Gerekirse aynı etiketi Run workflow ile yeniden çalıştır. Aynı sürümün içeriği değiştirilemez. Hata düzeltmek için sürümü artır.
 
 İstemci oturum açıldığında ve saatte bir sunucudan imzalı sürüm bilgisini ister. Dosya adresi rastgele oluşturulur. Adresi bilen kişi dosyayı indirebilir. İstemci Ed25519 imzasını, sürümü, uzunluğu ve SHA-256 özetini denetler. Yazılabilir bir klasörde çalıştırılmalıdır. Normal çıkışta veya sonraki açılışta dosya değiştirilir. Önceki sürüm aynı dizinde sürüm numaralı .bak dosyasında kalır. MSI kurulum kaydının sürümü değişmez.
 

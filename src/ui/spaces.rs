@@ -56,11 +56,11 @@ impl Ui {
     #[cfg(test)]
     pub(super) unsafe fn check_spaces(&self) -> Result<()> {
         let mut state = self.state.borrow_mut();
-        state.me = Some("SES".into());
+        state.me = Some("Tosba".into());
         state.active = 1;
         state.spaces = vec![crate::wire::Space {
             id: 1,
-            name: "SES".into(),
+            name: "Tosba".into(),
             invite: String::new(),
         }];
         drop(state);
@@ -93,7 +93,9 @@ impl Ui {
         let sz = st - 10;
         let left = (RAIL - sz) / 2;
         let active = s.spaces.iter().find(|g| g.id == s.active);
-        let mut label = active.map_or("SES", |g| g.name.as_str());
+        let mut label = active
+            .filter(|g| g.id != 1)
+            .map_or("Tosba", |g| g.name.as_str());
         for (i, g) in s.spaces.iter().enumerate() {
             let top = 13 + i as i32 * st;
             let chosen = g.id == s.active;
@@ -102,7 +104,7 @@ impl Ui {
                 panel(dc, rect(0, top + (sz - length) / 2, 4, length), TEXT, 2);
             }
             if g.id == hot {
-                label = &g.name;
+                label = if g.id == 1 { "Tosba" } else { &g.name };
             }
             if g.id == 1 {
                 DrawIconEx(

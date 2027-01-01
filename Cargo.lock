@@ -2631,40 +2631,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ses"
-version = "0.5.0"
-dependencies = [
- "anyhow",
- "argon2",
- "async-trait",
- "base64",
- "cpal",
- "deep-filter-rt",
- "futures-util",
- "hound",
- "jpeg-decoder",
- "jpeg-encoder",
- "ndarray",
- "nnnoiseless",
- "rand 0.9.5",
- "ring",
- "ropus",
- "rusqlite",
- "semver",
- "serde",
- "serde_json",
- "sonora",
- "stun",
- "tokio",
- "tokio-rustls",
- "tokio-tungstenite",
- "turn",
- "webrtc",
- "webrtc-util",
- "windows-sys 0.61.2",
-]
-
-[[package]]
 name = "sha1"
 version = "0.10.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3136,6 +3102,40 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0bb28d6e049a9766c3bd91a8326e6179f5b132dec87906bb97018ef7a2f3431a"
 dependencies = [
  "winnow",
+]
+
+[[package]]
+name = "tosba"
+version = "0.6.0"
+dependencies = [
+ "anyhow",
+ "argon2",
+ "async-trait",
+ "base64",
+ "cpal",
+ "deep-filter-rt",
+ "futures-util",
+ "hound",
+ "jpeg-decoder",
+ "jpeg-encoder",
+ "ndarray",
+ "nnnoiseless",
+ "rand 0.9.5",
+ "ring",
+ "ropus",
+ "rusqlite",
+ "semver",
+ "serde",
+ "serde_json",
+ "sonora",
+ "stun",
+ "tokio",
+ "tokio-rustls",
+ "tokio-tungstenite",
+ "turn",
+ "webrtc",
+ "webrtc-util",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
