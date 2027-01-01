@@ -657,3 +657,67 @@ async fn test_media_packet(
     })
     .await?
 }
+
+#[tokio::test]
+#[ignore = "Three disposable accounts in a private space"]
+async fn theatre_live() -> Result<()> {
+    let p = std::env::var("TOSBA_MOD_TEST")?;
+    let mut a = account(&format!("{p}a")).await?;
+    let mut b = account(&format!("{p}b")).await?;
+    let mut c = account(&format!("{p}c")).await?;
+    a.send(json(&Request::CreateSpace(format!("{p}s")))).await?;
+    let Reply::Spaces { active: space, .. } = until(
+        &mut a,
+        |r| matches!(r,Reply::Spaces{active,..} if *active>1),
+    )
+    .await?
+    else {
+        unreachable!()
+    };
+    for (socket, suffix) in [(&mut b, "b"), (&mut c, "c")] {
+        a.send(json(&Request::AddMember(format!("{p}{suffix}"))))
+            .await?;
+        until(
+            socket,
+            |r| matches!(r,Reply::Membership(items) if items.iter().any(|s|s.id==space)),
+        )
+        .await?;
+        socket.send(json(&Request::SwitchSpace(space))).await?;
+        until(
+            socket,
+            |r| matches!(r,Reply::Role{space:id,..} if *id==space),
+        )
+        .await?;
+    }
+    for (i, socket) in [&mut a, &mut b, &mut c].into_iter().enumerate() {
+        socket.send(json(&Request::Theatre(i as u8))).await?;
+        socket.send(json(&Request::Voice(true))).await?;
+        until(socket, |r| matches!(r, Reply::VoiceReady(0))).await?;
+    }
+    tokio::time::sleep(Duration::from_millis(450)).await;
+    a.send(json(&Request::Direct {
+        to: format!("{p}b"),
+        text: "never in the scene".into(),
+    }))
+    .await?;
+    let mut baseline = None;
+    for socket in [&mut a, &mut b, &mut c] {
+        let Reply::Scene(s) = until(
+            socket,
+            |r| matches!(r,Reply::Scene(s) if (31..=40).contains(&s.id)),
+        )
+        .await?
+        else {
+            unreachable!()
+        };
+        ensure!(s.cast.len() == 3 && s.cast[2].1 == 2);
+        let bytes = serde_json::to_string(&s)?;
+        ensure!(!bytes.contains("never"));
+        if let Some(first) = &baseline {
+            ensure!(first == &bytes)
+        } else {
+            baseline = Some(bytes)
+        }
+    }
+    Ok(())
+}

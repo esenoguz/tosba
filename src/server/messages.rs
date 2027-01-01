@@ -165,6 +165,7 @@ impl Room {
             if let Some(other) = self.members.values().find(|l| l.user.name == peer) {
                 // Broadcast only a gesture to this voice room. Never serialize the post here.
                 if link.user.voice && other.user.voice && link.shares_lobby(other) {
+                    self.show(link, 31 + (crew_ms() % 10) as u8, Some(other.user.id));
                     let gesture = json(&Reply::Whisper {
                         from: link.user.name.clone(),
                         to: peer.clone(),
@@ -185,6 +186,7 @@ impl Room {
             }
             return link.send(Reply::Direct { peer, post });
         }
+        self.chat_scene(link, &post);
         let packet = json(&Reply::Chat(post.clone()));
         for other in self.members.values().filter(|l| l.space == link.space) {
             if other.text_channel == link.text_channel {
@@ -213,6 +215,9 @@ impl Room {
         let Some(target) = deleted else {
             return l.notice("Bu mesajı silemezsin.");
         };
+        if target.is_none() && l.media_space() == l.space {
+            self.show(l, 56, None);
+        }
         for other in self.members.values() {
             let visible = match &target {
                 Some(peer) => other.user.id == id || other.user.name.to_lowercase() == *peer,

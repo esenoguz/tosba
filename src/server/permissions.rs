@@ -133,6 +133,7 @@ impl Room {
                     (space, key),
                 )?;
                 self.members.get_mut(&target).unwrap().user.server_muted = b;
+                self.show(&self.members[&target], if b { 49 } else { 50 }, None);
                 self.roster(space);
                 return self.members[&target].notice(if b {
                     "Sunucuda susturuldun."

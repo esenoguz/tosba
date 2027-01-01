@@ -2,13 +2,14 @@
 use super::*;
 mod conversation;
 mod motion;
+mod stage;
 use motion::Fx;
 use settings::Settings;
 use std::time::{Duration, Instant};
 
 const ART: &[u8; 10 * 5 * 64 * 64 * 4] = include_bytes!("../crew.bgra");
 const LIFE: Duration = Duration::from_secs(3);
-const EXIT: Duration = Duration::from_millis(540);
+const EXIT: Duration = Duration::from_millis(1350);
 const CLEAR: u32 = 0x010103;
 const W: i32 = 190;
 const H: i32 = 168;
@@ -16,6 +17,8 @@ const SPRITE: i32 = 64;
 
 #[derive(Default)]
 pub(super) struct Crew {
+    muted_warning: u64,
+    scene: Option<crate::wire::Scene>,
     actors: Vec<Actor>,
     secret: Option<conversation::Whisper>,
     pulses: std::collections::HashMap<String, conversation::Pulse>,
@@ -57,10 +60,12 @@ struct Actor {
     arrival: Instant,
     departure: Option<Instant>,
     bubble: Option<(String, Instant)>,
+    excluded: bool,
     previous: Option<Paint>,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct Paint {
+    act: stage::Act,
     fx: Fx,
     level: u8,
     phase: u8,
@@ -97,6 +102,7 @@ impl Actor {
             arrival: now,
             departure: None,
             bubble: None,
+            excluded: false,
             previous: None,
         }
     }
@@ -112,6 +118,7 @@ impl Actor {
             )
         };
         Paint {
+            act: Default::default(),
             frame: 0,
             fx: Fx::None,
             level: 0,
@@ -292,18 +299,37 @@ impl Surface {
         }
         let frame = art(a.skin, p.frame);
         for (i, px) in frame.chunks_exact(4).enumerate() {
-            let y = base + i as i32 / 64;
+            let y = base
+                + if p.act.id == 16 && p.act.role == 0 {
+                    24 + (i as i32 / 64) * 5 / 8
+                } else {
+                    i as i32 / 64
+                };
             if y >= H {
                 break;
             }
             if px[3] == 0 {
                 continue;
             }
+            if (p.act.id == 94 && ((i * 71 + i / 64 * 5) % 10) < p.act.tick as usize)
+                || (p.act.id == 95
+                    && p.act.role == 0
+                    && ((i * 71 + i / 64 * 5) % 12) > p.act.tick as usize)
+            {
+                continue;
+            }
             let col = i as i32 % 64;
-            let x = mid - 32 + if p.left { 63 - col } else { col };
+            let dx = if p.left { 31 - col } else { col - 32 };
+            let x = mid
+                + if p.act.id == 16 && p.act.role == 0 {
+                    dx * 5 / 8
+                } else {
+                    dx
+                };
             pixels[(y * W + x) as usize] = u32::from_le_bytes(px.try_into().unwrap());
         }
         motion::effects(pixels, p, base, a.skin);
+        stage::props(pixels, p, base);
     }
     unsafe fn render(&mut self, a: &mut Actor, p: Paint, bottom: i32, show: bool) -> bool {
         if !a.create() {
@@ -414,6 +440,7 @@ impl Crew {
                     a.previous = None;
                 }
             } else if a.departure.is_none() {
+                a.origin = a.x;
                 a.departure = Some(now);
                 a.bubble = None;
                 a.previous = None;
@@ -532,11 +559,10 @@ impl Crew {
         s: &Settings,
     ) {
         let now = Instant::now();
-        if !s.crew
-            || members
-                .iter()
-                .any(|m| m.sharing && Some(m.name.as_str()) == me)
-        {
+        let sharing = members
+            .iter()
+            .any(|m| m.sharing && Some(m.name.as_str()) == me);
+        if !s.crew {
             if !self.actors.is_empty()
                 || self.preview_until.is_some()
                 || self.surface.is_some()
@@ -613,6 +639,7 @@ impl Crew {
             a.departure.is_some() || now.duration_since(a.arrival) < Duration::from_millis(430)
         });
         if !transition
+            && self.actors.iter().all(|a| a.excluded == sharing)
             && self.last.is_some()
             && elapsed < Duration::from_millis(105)
             && self
@@ -677,6 +704,13 @@ impl Crew {
             return;
         }
         let time = self.time(now);
+        if self
+            .scene
+            .as_ref()
+            .is_some_and(|s| time > s.at + stage::duration(s.id))
+        {
+            self.scene = None;
+        }
         let start = self
             .actors
             .iter()
@@ -770,13 +804,49 @@ impl Crew {
             } else if a.x == i32::MIN {
                 continue;
             }
+            if let Some(scene) = &self.scene {
+                stage::perform(scene, time, a, &mut p, area.left, area.right, center);
+            }
+            if a.local && time < self.muted_warning && a.departure.is_none() {
+                p.act.id = 43;
+                p.act.tick = (time / 125 % 16) as u8;
+                p.act.role = 0;
+                p.fx = Fx::Question;
+            }
+            if sharing != a.excluded {
+                if !a.create() {
+                    continue;
+                }
+                let affinity = if sharing {
+                    WDA_EXCLUDEFROMCAPTURE
+                } else {
+                    WDA_NONE
+                };
+                if SetWindowDisplayAffinity(a.window, affinity) == 0 {
+                    ShowWindow(a.window, SW_HIDE);
+                    a.previous = None;
+                    continue;
+                }
+                a.excluded = sharing;
+                a.previous = None;
+            }
             if a.previous != Some(p)
                 || old != a.x
                 || resized
                 || a.window.is_null()
                 || IsWindowVisible(a.window) == 0
             {
-                if surface.render(a, p, area.bottom, true) {
+                if a.previous == Some(p) && !a.window.is_null() && IsWindowVisible(a.window) != 0 {
+                    SetWindowPos(
+                        a.window,
+                        HWND_TOPMOST,
+                        a.x - W / 2,
+                        area.bottom - H,
+                        0,
+                        0,
+                        SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER,
+                    );
+                } else if surface.render(a, p, area.bottom, true) {
                     a.previous = Some(p);
                 }
             }
@@ -1046,7 +1116,7 @@ mod tests {
             assert_eq!(c.actors[0].previous.unwrap().dy, 0);
             members[0].sharing = true;
             c.update(null_mut(), &members, Some("Oyuncu0"), &s);
-            assert!(c.actors.is_empty());
+            assert!(IsWindowVisible(hwnd) == 0 || c.actors[0].excluded);
             members[0].sharing = false;
             s.crew = false;
             c.update(null_mut(), &members, Some("Oyuncu0"), &s);

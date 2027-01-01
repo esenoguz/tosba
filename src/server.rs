@@ -46,7 +46,10 @@ mod messages;
 #[path = "server/permissions.rs"]
 mod permissions;
 
+#[path = "server/theatre.rs"]
+mod theatre;
 struct Link {
+    player: theatre::Player,
     // Only set while browsing another space during an active call or stream.
     anchor: Option<(i64, Role)>,
     role: Role,
@@ -178,6 +181,30 @@ impl Room {
     fn handle(&mut self, id: u8, req: Request) -> Result<()> {
         // Ephemeral animation events bypass the roster and persistent room state.
         match req {
+            Request::Theatre(personality) => {
+                if let Some(l) = self.members.get_mut(&id) {
+                    l.player.enabled = true;
+                    l.player.personality = personality.min(9);
+                }
+                return Ok(());
+            }
+            Request::GestureFx(k) => {
+                if let Some(l) = self.members.get_mut(&id) {
+                    let now = crew_ms();
+                    if matches!(k, 42 | 45) {
+                        l.player.deaf_at = if k == 42 { now } else { 0 };
+                    }
+                    if l.user.voice
+                        && matches!(k, 42 | 45 | 48)
+                        && now.saturating_sub(l.player.hint.get()) > 500
+                    {
+                        l.player.hint.set(now);
+
+                        self.show(&self.members[&id], k, None);
+                    }
+                }
+                return Ok(());
+            }
             Request::CrewHello | Request::SharedCrew => {
                 if let Some(link) = self.members.get_mut(&id) {
                     link.crew = true;
@@ -228,7 +255,16 @@ impl Room {
                         && peer.session == session
                         && link.can_signal(other)
                     {
+                        let kind = match &event {
+                            Control::Offer => 66,
+                            Control::Accept => 67,
+                            Control::End => 68,
+                            _ => 0,
+                        };
                         other.send(Reply::Control(id, user.session, nonce, event))?;
+                        if kind != 0 {
+                            self.show(link, kind, Some(dest));
+                        }
                     }
                 }
                 return Ok(());
@@ -332,7 +368,46 @@ impl Room {
                         .values()
                         .any(|l| l.shares_lobby(link) && l.user.sharing) => {}
             _ => {
-                let u = &mut self.members.get_mut(&id).unwrap().user;
+                let k = match &req {
+                    Request::Mute(b)
+                        if *b != user.muted
+                            && link.player.deaf_at == 0
+                            && crew_ms().saturating_sub(link.player.hint.get()) > 500 =>
+                    {
+                        if *b {
+                            41
+                        } else {
+                            45
+                        }
+                    }
+                    Request::Share(b) if *b != user.sharing => {
+                        if *b {
+                            63
+                        } else {
+                            70
+                        }
+                    }
+                    Request::Watch(true) if !user.watching => {
+                        if self
+                            .members
+                            .values()
+                            .any(|m| m.user.watching && link.shares_lobby(m))
+                        {
+                            61
+                        } else {
+                            64
+                        }
+                    }
+                    _ => 0,
+                };
+                if k != 0 {
+                    self.show(link, k, None);
+                }
+                let actor = self.members.get_mut(&id).unwrap();
+                if let Request::Mute(true) = req {
+                    actor.player.muted_at = crew_ms();
+                }
+                let u = &mut actor.user;
                 match req {
                     Request::SetPresence(value) => u.presence = value,
                     Request::Mute(b) => u.muted = b,
@@ -370,6 +445,12 @@ impl Room {
         {
             return;
         }
+        let old = sender.last_expression;
+        let prev = sender.player.level;
+        if at.saturating_sub(old) > 800 {
+            sender.player.began = at;
+        }
+        sender.player.level = level;
         sender.last_expression = at;
         let space = sender.media_space();
         let channel = sender.user.voice_channel;
@@ -386,6 +467,10 @@ impl Room {
             {
                 let _ = receiver.control.try_send(packet.clone());
             }
+        }
+        self.speech(id, at, old, prev);
+        if at.saturating_sub(old) > 800 {
+            self.members.get_mut(&id).unwrap().player.last_turn = at;
         }
     }
 
@@ -696,6 +781,7 @@ fn crew_expressions_are_ephemeral_scoped_and_rate_limited() -> Result<()> {
         room.members.insert(
             id,
             Link {
+                player: Default::default(),
                 anchor: None,
                 role: Role::Member,
                 user: User {
@@ -769,6 +855,9 @@ impl Drop for Session {
     fn drop(&mut self) {
         let mut room = self.room.lock().unwrap();
         room.auth.write().unwrap().remove(&self.username);
+        if room.members.contains_key(&self.id) {
+            room.exit_scene(self.id, true);
+        }
         if let Some(old) = room.members.remove(&self.id) {
             let _ = room.db.execute(
                 "DELETE FROM messages WHERE sender=?1 AND received<file_size",
@@ -935,6 +1024,7 @@ fn join(
     room.members.insert(
         id,
         Link {
+            player: Default::default(),
             anchor: None,
             role,
             user,
@@ -1001,7 +1091,7 @@ async fn serve(stream: TcpStream, tls: TlsAcceptor, shared: Shared) -> Result<()
             let msg = tokio::select! {
                 biased;
                 Some(c)=commands.recv()=>c,
-                _=ping.tick()=>Message::Ping(crew_ms().to_be_bytes().to_vec().into()),
+                _=ping.tick()=>{shared.lock().unwrap().beat(session.id);Message::Ping(crew_ms().to_be_bytes().to_vec().into())},
                 Some(a)=packets.recv()=>if shared.lock().unwrap().current_media(session.id,&a){a.packet}else{continue},
                 Some(f)=frames.recv()=>if shared.lock().unwrap().current_media(session.id,&f){f.packet}else{continue},
             };
@@ -1061,6 +1151,7 @@ async fn serve(stream: TcpStream, tls: TlsAcceptor, shared: Shared) -> Result<()
 }
 
 fn init_schema(db: &mut Connection) -> Result<()> {
+    theatre::schema(db)?;
     db.execute(
         "CREATE TABLE IF NOT EXISTS chat (name TEXT NOT NULL, body TEXT NOT NULL)",
         [],

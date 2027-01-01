@@ -684,6 +684,7 @@ impl Room {
                 request
             }
             Action::Photo(value) => Request::Photo(value),
+            Action::Personality(v) => Request::Theatre(v),
             Action::Skin(value) => Request::Skin(value),
             Action::AddMember(name) => Request::AddMember(name),
             Action::CreateChannel { name, voice } => {
@@ -727,7 +728,10 @@ impl Room {
             Action::Mute(_) | Action::Deafen(_) => {
                 match action {
                     Action::Mute(b) => self.requested_muted = b,
-                    Action::Deafen(b) => self.deafened = b,
+                    Action::Deafen(b) => {
+                        self.deafened = b;
+                        self.command(Request::GestureFx(if b { 42 } else { 45 }));
+                    }
                     _ => unreachable!(),
                 }
                 let b = self.requested_muted || self.deafened;
@@ -967,6 +971,7 @@ impl Room {
                     }
                     self.emit(Event::Role { space, role });
                 }
+                Reply::Scene(scene) => self.emit(Event::Scene(scene)),
                 Reply::Whisper { from, to, at } => self.emit(Event::Whisper { from, to, at }),
                 Reply::Mention(channel) => self.emit(Event::Mention(channel)),
                 Reply::TextReady(active) => {
@@ -1062,6 +1067,16 @@ impl Room {
                 changes.push((Action::Voice(false), reason));
             }
             let muted = mic.muted.load(Ordering::Acquire);
+            if muted && mic.muted_peak.swap(false, Ordering::Relaxed) {
+                if let Some(m) = self.users.iter().find(|u| u.id == self.id && u.voice) {
+                    self.emit(Event::Scene(Scene {
+                        id: 43,
+                        at: 0,
+                        cast: vec![(m.name.clone(), 0)],
+                        friends: false,
+                    }));
+                }
+            }
             let packets: Vec<_> = mic.outgoing.try_iter().collect();
             if !muted {
                 let now = Instant::now();
@@ -1073,6 +1088,13 @@ impl Room {
                                 >= Duration::from_millis(if prev == level { 340 } else { 160 })
                         })
                     {
+                        if crate::settings::get().ptt
+                            && self
+                                .last_expression
+                                .is_none_or(|(_, t)| now.duration_since(t).as_secs() >= 2)
+                        {
+                            self.command(Request::GestureFx(48));
+                        }
                         self.command(Request::Expression(level));
                         self.last_expression = Some((level, now));
                     }
@@ -1230,11 +1252,15 @@ impl App {
         }
         room.command(Request::Spaces);
         room.command(Request::SharedCrew);
+        room.command(Request::Theatre(crate::settings::get().personality));
         // Restore the space only. Rejoining voice requires a fresh explicit action.
         let mut restore = (self.active > 1).then_some(self.active);
         room.requested_muted = self.muted;
         room.deafened = self.deafened;
         if self.muted || self.deafened {
+            if self.deafened {
+                room.command(Request::GestureFx(42));
+            }
             room.command(Request::Mute(true));
         }
         let mut tick = tokio::time::interval(Duration::from_millis(10));

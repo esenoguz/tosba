@@ -78,6 +78,8 @@ pub enum Request {
         offset: u64,
     },
     CrewHello,
+    Theatre(u8),
+    GestureFx(u8),
     SharedCrew,
     Expression(u8),
     CheckUpdate,
@@ -183,6 +185,7 @@ pub enum Reply {
         media: Vec<User>,
         chat: Vec<User>,
     },
+    Scene(Scene),
     Users(Vec<User>),
     Chat(Post),
     Past(Post),
@@ -323,4 +326,11 @@ impl VoiceRights {
             Role::ReadOnly => self.0[2],
         }
     }
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Scene {
+    pub id: u8,
+    pub at: u64,
+    pub cast: Vec<(String, u8)>,
+    pub friends: bool,
 }

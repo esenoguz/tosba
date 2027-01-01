@@ -928,6 +928,7 @@ impl Ui {
                     break;
                 }
                 Event::Status(status) => state.status = status,
+                Event::Scene(scene) => self.crew.borrow_mut().cue(scene),
                 Event::Expression { name, at, level } => {
                     self.crew.borrow_mut().expression(name, at, level)
                 }

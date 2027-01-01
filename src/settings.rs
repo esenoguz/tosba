@@ -28,6 +28,7 @@ pub struct Settings {
     pub startup: bool,
     pub tray: bool,
     pub minimize_on_close: bool,
+    pub personality: u8,
     pub crew: bool,
     pub crew_chat: bool,
     pub crew_names: bool,
@@ -72,6 +73,7 @@ impl Default for Settings {
             startup: false,
             tray: true,
             minimize_on_close: true,
+            personality: 5,
             crew: true,
             crew_chat: true,
             crew_names: true,
@@ -112,6 +114,7 @@ impl Default for Settings {
 
 impl Settings {
     fn normalize(&mut self) {
+        self.personality = self.personality.min(9);
         let d = Self::default();
         if !(0x70..=0x7b).contains(&self.accept_key) {
             self.accept_key = d.accept_key;

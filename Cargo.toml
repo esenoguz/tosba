@@ -1,6 +1,6 @@
 [package]
 name = "tosba"
-version = "0.12.10"
+version = "0.13.0"
 edition = "2024"
 publish = false
 include = ["src/**/*.rs", "src/server.der", "src/update-key.der", "src/crew.bgra","src/poses.bgra", "src/voices.bgra", "src/tosba.ico", "build.rs", "Cargo.toml", "Cargo.lock"]

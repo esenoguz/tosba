@@ -204,6 +204,9 @@ impl Room {
             return l.send(Reply::VoiceReady(l.user.voice_channel));
         }
         let old = self.members[&id].media_space();
+        if self.members[&id].anchor.is_some() {
+            self.exit_scene(id, false);
+        }
         self.release_anchor(id)?;
         self.enter_voice(id, channel);
         if old != space {
@@ -212,6 +215,10 @@ impl Room {
         self.members[&id].send(Reply::VoiceReady(channel))
     }
     pub(super) fn enter_voice(&mut self, id: u8, channel: i64) {
+        let changed = self.members[&id].user.voice_channel != channel;
+        if changed {
+            self.exit_scene(id, false);
+        }
         let space = self.members[&id].media_space();
         let l = self.members.get_mut(&id).unwrap();
         if l.user.voice_channel != channel {
@@ -219,12 +226,18 @@ impl Room {
                 l.user.sharing = false;
                 l.user.watching = false;
             }
+            l.last_expression = 0;
+            l.player.level = 0;
+            l.player.began = 0;
             l.user.voice_channel = channel;
             l.user.voice = channel >= 0;
             l.user.voice_since = if l.user.voice { crew_ms() } else { 0 };
             l.user.session = rand::random();
         }
         self.roster(space);
+        if changed && channel >= 0 {
+            self.entry(id);
+        }
     }
 
     pub(super) fn inbox(&self, id: u8) -> Result<()> {
@@ -285,6 +298,7 @@ mod tests {
             room.members.insert(
                 id,
                 Link {
+                    player: Default::default(),
                     anchor: None,
                     role: if id == 0 { Role::Owner } else { Role::Member },
                     user: User {
@@ -375,6 +389,38 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn theatre_memory_and_isolation() -> Result<()> {
+        let (mut r, mut rx) = fixture()?;
+        for id in 0..3 {
+            r.handle(id, Request::Theatre(id))?;
+        }
+        for id in 0..2 {
+            r.handle(id, Request::Voice(true))?;
+        }
+        for stream in &mut rx {
+            stream.drain();
+        }
+        let old = r.members[&0].user.voice_since;
+        r.members.get_mut(&0).unwrap().last_expression = old;
+        r.members.get_mut(&1).unwrap().crew = true;
+        r.expression(1, 2, old + 300);
+        let turns: i64 =
+            r.db.query_row("SELECT turns FROM crew_bonds", [], |r| r.get(0))?;
+        assert_eq!(turns, 1);
+        r.db.execute("UPDATE crew_bonds SET seconds=210", [])?;
+        r.handle(1, Request::Voice(false))?;
+        r.handle(1, Request::Voice(true))?;
+        for s in &mut rx[..2] {
+            assert!(
+                s.drain()
+                    .iter()
+                    .any(|p| matches!(p,Reply::Scene(v) if v.friends&&v.id==9&&v.cast[0].1==1))
+            );
+        }
+        assert!(!rx[2].drain().iter().any(|r| matches!(r, Reply::Scene(_))));
+        Ok(())
+    }
     #[test]
     fn browsing_and_dm_keep_voice_screen_and_role_isolation() -> Result<()> {
         let (mut r, mut rx) = fixture()?;

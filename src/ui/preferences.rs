@@ -57,6 +57,7 @@ enum Key {
     Crew,
     CrewChat,
     LocateCrew,
+    Personality(u8),
     Character(u8),
     CrewNames,
     CrewFullscreen,
@@ -982,10 +983,48 @@ impl Prefs {
                         24,
                     );
                 }
-                let grid = top + 108;
+                const TYPES: [&str; 10] = [
+                    "Sinirli",
+                    "Uykucu",
+                    "Şakacı",
+                    "Utangaç",
+                    "Meraklı",
+                    "Havalı",
+                    "Sevecen",
+                    "Savaşçı",
+                    "Obur",
+                    "Lider",
+                ];
+                let grid = top + 100;
+                let foot = h - 146;
+                txt(f.small, MUTED, "KİŞİLİK", x, foot, b, 18);
+                for (i, title) in TYPES.iter().enumerate() {
+                    let k = Personality(i as u8);
+                    let cw = (b + 4) / 5;
+                    let r = rect(
+                        x + i as i32 % 5 * cw,
+                        foot + 20 + i as i32 / 5 * 28,
+                        cw - 4,
+                        25,
+                    );
+                    hits.borrow_mut().push((k, r));
+                    panel(
+                        dc,
+                        r,
+                        if s.personality == i as u8 {
+                            BRAND
+                        } else if hot == Some(k) {
+                            LINE
+                        } else {
+                            FIELD
+                        },
+                        5,
+                    );
+                    draw(dc, f.small, TEXT, title, r, LINE_TEXT | DT_CENTER);
+                }
                 let col = (b + 8) / 5;
-                let row = ((h - grid - 70) / 2).min(164);
-                let size = (col - 20).min(row - 46).clamp(40, 112);
+                let row = ((foot - grid) / 2).min(164);
+                let size = (col - 14).min(row - 36).clamp(32, 112);
                 for (idx, name) in SKINS.iter().enumerate() {
                     let key = Character(idx as u8);
                     let active = self.skin == Some(idx as u8);
@@ -1173,6 +1212,12 @@ impl Ui {
                 InvalidateRect(self.hwnd, null(), 0);
                 return;
             }
+            if current.is_some() {
+                let _ = self
+                    .bridge
+                    .actions
+                    .send(Action::Personality(p.data.personality));
+            }
             if let Some(photo) = p.photo {
                 if self.bridge.actions.send(Action::Photo(photo)).is_err() {
                     self.status("Fotoğraf gönderilemedi. Bağlantı kapandı.");
@@ -1255,6 +1300,7 @@ impl Ui {
                     crew.locate();
                 }
             }
+            Personality(id) => s.personality = id,
             Character(id) => {
                 p.skin = Some(id);
                 p.step = 0;

@@ -94,6 +94,13 @@ impl Crew {
         if !(1..=3).contains(&level) {
             return;
         }
+        if self
+            .scene
+            .as_ref()
+            .is_some_and(|s| matches!(s.id,71..=91|96..=99) && at >= s.at)
+        {
+            self.scene = None;
+        }
         self.pulses.retain(|_, v| at.saturating_sub(v.last) < HOLD);
         if let Some(v) = self.pulses.get_mut(&name) {
             if at >= v.last {

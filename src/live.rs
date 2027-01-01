@@ -76,6 +76,7 @@ pub fn test(settings: &Settings) -> Result<MicTest> {
 }
 
 pub struct Live {
+    pub muted_peak: Arc<AtomicBool>,
     // Gate (including release), personal voice level (0–3), unmodified Opus.
     pub outgoing: Receiver<(bool, u8, Vec<u8>)>,
     pub incoming: SyncSender<Incoming>,
@@ -101,6 +102,7 @@ impl Live {
 }
 
 struct Worker {
+    muted_peak: Arc<AtomicBool>,
     outgoing: SyncSender<(bool, u8, Vec<u8>)>,
     incoming: Receiver<Incoming>,
     muted: Arc<AtomicBool>,
@@ -119,7 +121,9 @@ fn start_with(test: Option<(Arc<Settings>, Arc<Meter>)>) -> Result<Live> {
     let (ready, opened) = sync_channel(1);
     let muted = Arc::new(AtomicBool::new(false));
     let stop = Arc::new(AtomicBool::new(false));
+    let muted_peak = Arc::new(AtomicBool::new(false));
     let audio = Worker {
+        muted_peak: muted_peak.clone(),
         outgoing: send,
         incoming: receive,
         muted: muted.clone(),
@@ -135,6 +139,7 @@ fn start_with(test: Option<(Arc<Settings>, Arc<Meter>)>) -> Result<Live> {
             }
         })?;
     let live = Live {
+        muted_peak,
         outgoing,
         incoming,
         muted,
@@ -536,6 +541,7 @@ impl Worker {
         let mut mixed = [0.0; PACKET];
         let mut play_offset = 0;
         let mut capture = [0.0; PACKET];
+        let mut muted_frames = 0u32;
         let mut captured = 0;
         let mut render_delay = Duration::ZERO;
         let mut last_input = Instant::now();
@@ -613,6 +619,20 @@ impl Worker {
                     let talk = !options.ptt
                         || ((1..=254).contains(&options.ptt_key)
                             && unsafe { GetAsyncKeyState(options.ptt_key as i32) } < 0);
+                    if self.muted.load(Ordering::Relaxed)
+                        && options.crew
+                        && processed.iter().any(|x| x.abs() > 0.09)
+                    {
+                        muted_frames += 1;
+                        if muted_frames == 12 {
+                            self.muted_peak.store(true, Ordering::Relaxed);
+                        }
+                        if muted_frames > 500 {
+                            muted_frames = 0;
+                        }
+                    } else {
+                        muted_frames = muted_frames.saturating_sub(1);
+                    }
                     if self.muted.load(Ordering::Acquire)
                         || !talk
                         || cool_down != 0

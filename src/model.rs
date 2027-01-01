@@ -6,6 +6,7 @@ pub enum UploadSource {
     Image(Vec<u8>),
 }
 pub enum Action {
+    Personality(u8),
     OfferControl(u8, u64, crate::control::Permit),
     SetPresence(crate::wire::Presence),
     SetVoiceRight(i64, Role, u8, bool),
@@ -91,6 +92,7 @@ pub struct Member {
 }
 
 pub enum Event {
+    Scene(crate::wire::Scene),
     Whisper {
         from: String,
         to: String,
