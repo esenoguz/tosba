@@ -3106,7 +3106,7 @@ dependencies = [
 
 [[package]]
 name = "tosba"
-version = "0.6.0"
+version = "0.12.5"
 dependencies = [
  "anyhow",
  "argon2",

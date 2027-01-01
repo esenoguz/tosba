@@ -16,7 +16,7 @@ Kapsam üç işle sınırlı. Bunları sade, güzel ve hızlı bir arayüzde sun
 
 ### Çalışan ilk sürüm · 27 Aralık 2026
 
-Windows'ta `SES.exe` doğrudan çalışır. Başlat menüsüne eklemek için `SES-Kur.msi` kullanılabilir. Gruba katılmak için bir ad ve kişiye özel bir davet kodu gerekir. Proje sahibinin `.ssh\ses-davetler.txt` dosyasındaki her satır bir kişiye ayrılmıştır. Aynı kodla aynı anda tek bağlantı kabul edilir. Arkadaşlara yalnızca kurulum paketini ve her birine kendi satırını ver.
+Windows’ta Tosba.exe doğrudan çalışır. Başlat menüsüne eklemek için Tosba-Kur.msi kullanılabilir. Kullanıcı adı ve parola ile kayıt olunur.
 
 - **Görüşme** — “Sese katıl” ile başlar. Mikrofon kapatma, ses odasından ayrılma ve konuşan kişi göstergesi hazır. Canlı görüşmede Sonora orta düzey gürültü azaltma, SES'in çaldığı sese göre yankı giderme ve Opus kullanılır. Oyunun ayrı bir hoparlörden mikrofona sızması ve farklı cihazlardaki yankı gerçek görüşmede sınanacak.
 - **Ekran** — “Ekran paylaş” menüsünden ana ekranı veya açık bir pencereyi seç. Diğer kullanıcı “Yayını izle” ile açar. 0.1.1 sürümü JPEG kullanıyor. Üst sınır 720p, 30 kare/sn. Yaklaşık 3 Mbit/sn görüntü bütçesinde 25 kB boyutlu kareler için hedef 15 kare/sn. Sabit görüntü saniyede bir yenilenir. Bazı oyunlarda pencere yakalama siyah görüntü verebilir. Donanım destekli H.264 geliştirme hedefi.
@@ -160,22 +160,22 @@ GoodComms, Windows üzerinde yerel Rust istemcisi, SQLite, Opus ve donanım dest
 
 SES artık 92.6.56.131 üzerindeki Ubuntu sunucusunda ayrı bir sistem kullanıcısıyla çalışıyor. OpenKO varsayılan Nginx sitesi olarak kaldı. İstemci TLS bağlantısında ses.internal adını ve src/server.der sertifikasını kullanıyor. Nginx /etc/nginx/conf.d/ses.conf üzerinden /room WebSocket trafiğini doğrulanmış TLS ile 127.0.0.1:8443 adresine iletiyor. STUN ve TURN için UDP 3478 ile UDP 49160–49359 kullanılıyor.
 
-Sunucu ikilisi /usr/local/bin/ses-server, systemd birimi ses.service, veritabanı /var/lib/ses/chat.sqlite ve özel ayarlar /etc/ses altında. Önceki sunucunun sohbet geçmişi aktarılmadı. Sunucu IP adresi değişirse src/wire.rs ve src/relay.rs birlikte güncellenmeli. Sertifika değişirse istemci de yeni açık sertifikayla derlenmeli. Dağıtım paketine sunucu anahtarları ve toplu davet listesi eklenmemeli.
+Sunucu ikilisi /usr/local/bin/ses-server, systemd birimi ses.service, veritabanı /var/lib/ses/chat.sqlite ve özel ayarlar /etc/ses altında. Önceki sunucunun sohbet geçmişi aktarılmadı. Sunucu IP adresi değişirse src/wire.rs ve src/relay.rs birlikte güncellenmeli. Sertifika değişirse istemci de yeni açık sertifikayla derlenmeli. Dağıtım paketine sunucu anahtarları eklenmemeli.
 
 ## 0.2.0 • Windows kullanıcı ayarları
 
 - Dişli simgesi girişte sağ üstte, odada sol altta. Ctrl + virgül ayarları açar. Kaydet veya Enter seçimleri uygular. Esc değişikliklerden vazgeçer.
 - Hesabım bölümünde ad değişikliği ve sadece sunucu moduna geçiş yeni bağlantı gerektirir. Ses üyeliği ve susturma durumu korunur. Ekran paylaşımı sona erer.
-- Ayarlar %LOCALAPPDATA%\SES\settings.json dosyasında saklanır. Beni hatırla açılırsa yalnızca doğrulanmış davet kodu Windows DPAPI ile korunarak saklanır. Bu seçenek dağıtım klasöründeki düz metin davet dosyasını değiştirmez.
-- Sistem tepsisine küçültme varsayılan olarak açık. Simgeye tıklamak ekranı geri getirir. Sağ tık menüsünden çıkılabilir. Windows ile başlatma ve davet kodunu hatırlama isteğe bağlıdır.
+- Beni hatırla açılırsa parola Windows DPAPI ile korunarak saklanır.
+- Sistem tepsisine küçültme varsayılan olarak açık. Simgeye tıklamak ekranı geri getirir. Sağ tık menüsünden çıkılabilir. Windows ile başlatma ve parolayı hatırlama isteğe bağlıdır.
 - Ses ve mikrofon bölümünde 48 kHz destekli giriş ve çıkış aygıtları, yüzde 0–200 ses seviyeleri, gürültü ve yankı engelleme, otomatik veya elle hassasiyet ve bas konuş tuşu ayarlanır. Mikrofon testi iki saniye kayıt ve iki saniye yerel dinleme şeklinde çalışır. Bas konuş için varsayılan tuş V'dir.
 - Ekran paylaşımında 360p–1080p, 5–30 FPS ve yüzde 35–90 JPEG kalite sınırları seçilebilir. 375.000 bayt/sn yükleme hedefi korunur. 1080p yayın izlemek için iki tarafta da güncel istemci kullanılır.
 - Bağlantı sayfasında sunucu ping süresi, gelen ses paket kaybı, medya gönderim ve alım hızları, bağlantı türleri ve oturum süresi gösterilir. Ping doğrudan P2P eşlerin gecikmesini ölçmez.
 
 
-## 0.3.0 • Davetsiz hesap kaydı
+## 0.3.0 • Kullanıcı adıyla hesap kaydı
 
-Bu sürümle önceki davet kodu akışı sonlandı. Sunucuya ulaşan herkes kullanıcı adı ve 10–128 karakterlik parola ile kaydolup ortak odaya katılabilir. On kişi sınırı eşzamanlı bağlantılara uygulanır. Önceki sürümün giriş ekranı yeni sunucuyla uyumlu değil.
+Sunucuya ulaşan herkes kullanıcı adı ve 10–128 karakterlik parola ile kaydolup ortak odaya katılabilir. On kişi sınırı eşzamanlı bağlantılara uygulanır. Önceki sürümün giriş ekranı yeni sunucuyla uyumlu değil.
 
 Sunucuda /var/lib/ses/chat.sqlite içindeki accounts tablosu benzersiz kullanıcı adını ve tuzlanmış Argon2id parola özetini saklar. Sesli görüşmeyi aksatmamak için parola işlemi ayrı iş parçacığında sırayla yürür. Nginx /room bağlantılarını IP başına sınırlar. “Beni hatırla” seçilirse Windows istemcisi parolayı yerel DPAPI korumasıyla saklar. Kullanıcı adı değişikliği sunucudan onay alınca geçerli olur.
 
@@ -198,7 +198,7 @@ Başlangıç görünümünde sol üstte konuşanların renkli baş harfleri, ye�
 
 - Oturum açtıktan sonra Ayarlar → Profil fotoğrafı bölümünden PNG, JPEG veya BMP dosyası seçilir. 16 MB ve 32 megapiksel üst sınırı uygulanır. İstemci görseli ortadan kare kırpar ve 64×64 piksele küçültür. Sunucuda yalnızca bu küçük RGB görüntü tutulur. Fotoğraf tüm sunucularda aynı hesabı temsil eder. Kaldırıldığında baş harf görünür.
 - Ayarlar → Oyun içi katman varsayılan olarak kapalıdır. Açıp kaydettikten sonra ses kanalına katıl. F9 geçici olarak görünürlüğü değiştirir. Konum, isimler, yalnızca konuşanlar, fotoğraf boyutu, saydamlık ve kısayol seçilebilir. Katman etkin ekranda sesli görüşme boyunca çalışır, masaüstünde de görünebilir. Odağı almaz ve tıklamaları alttaki pencereye bırakır. Özel tam ekran oyunlarda görünürlük garanti edilmez.
-- Sol şeritteki + ile sunucu oluşturulur veya davet koduyla bir sunucuya katılınır. Özel sunucu başlığına tıklamak davet kodunu açar. Kodu alan herkes katılabilir. Kayıt hâlâ kod gerektirmez. Her hesap, ortak SES alanı dahil en fazla sekiz sunucuya üye olabilir. On çevrimiçi kişi sınırı tüm uygulama için ortaktır.
+- Sol şeritteki + ile sunucu oluşturulur. Özel sunucu adına tıklayıp kullanıcı adıyla üye ekleyebilirsin. Her hesap en fazla sekiz sunucuya üye olabilir.
 - Sunucular mevcut SES hizmetindeki bağımsız topluluklardır. SQLite tabloları spaces, space_members, space_chat ve account_photos eklendi. Üye listesi, sohbet geçmişi, sinyalleşme ve yayın trafiği etkin sunucuyla sınırlıdır. Sunucu değiştirirken ses ve ekran paylaşımı kesilir. Yeniden giriş ortak SES odasında başlar.
 
 
@@ -209,3 +209,22 @@ Başlangıç görünümünde sol üstte konuşanların renkli baş harfleri, ye�
 - Ekran düzeni değiştiğinde kaynak yeniden doğrulanır. Monitör yer değiştirdiğinde veya bağlantısı koptuğunda görüntünün başka bir ekrana kaymasını önlemek için yayın durur.
 - Ses cihazı, çözünürlük, FPS, katman konumu ve profil simgesi boyutu seçimlerinde açık menüler uygulamanın kendi koyu temasını kullanır. Sistem tepsisi menüsü de yenilendi.
 
+
+## 0.10.0 • Kanallar ve özel mesajlar
+
+- Metin ve ses başlıklarındaki + ile her türden 12 ek kanal açılabilir. Metin kanalını değiştirmek sesi kesmez. Ses kanalına adına basarak girilir. Kırmızı ahize sesi kapatır.
+- Tosba simgesi özel mesajları açar. Mesajlar SQLite içinde saklanır. Konuşmayı yalnızca taraflar uygulamadan okuyabilir. Uçtan uca şifreleme yoktur.
+- @ ile çevrimiçi kişilerden seçim yapılır. Etiketlenen kişi aynı sunucudaki başka bir kanaldaysa kanal satırı işaretlenir. Sağ üstteki kişiler düğmesi üye listesini açar ve kapatır.
+
+## 0.11.0 • Sunucu rolleri, sohbet ve ekler
+
+- Sunucu adının yanındaki dişli üzerinden sunucu sahibi adı ve üye rollerini düzenler. Yöneticiler üye ekleyebilir, kanal açabilir ve kanallardaki mesajları silebilir. Üyeler kendi mesajlarını silebilir. Salt okunur rolü özel mesajları etkilemez. Özel mesajları yalnızca gönderen silebilir.
+- Ortak metin alanı Ctrl+A kısayolunu destekler. Mesaj metni sürüklenerek seçilebilir. Kopyala düğmesi mesajın tamamını kopyalar.
+- Mesaj kutusunun yanındaki + ile 20 MiB’a kadar dosya gönderilir. Sohbete yalnızca ek bilgileri gelir. İndir düğmesi ve kayıt yeri seçimiyle veri aktarımı başlar. İstemci mevcut dosyaların üzerine yazmaz. Sunucu depolama sınırı hesap başına 100 MiB ve toplam 512 MiB. Mesaj silindiğinde ona bağlı ek de silinir.
+- Hesabım bölümündeki × düğmesiyle küçült seçeneği varsayılan olarak açıktır. Sistem tepsisi ayrı ayarlanır. Alt+F4 veya tepsi menüsündeki Çıkış uygulamayı sonlandırır.
+- Aynı ses kanalındaki karakterler için açık metin kanalında yeni yazılan mesajlar üç saniyelik balonlarda gösterilir. Geçmiş ve özel mesaj metinleri balona girmez. İki kişi aynı ses kanalındayken yeni özel mesaj gönderirse o ses kanalındaki güncel istemciler fısıltı hareketini görür. Diğerlerine yalnızca iki kullanıcı adı ve hareket zamanı iletilir.
+
+## 0.12.0 • Pencere düzeni
+
+- Yan panellerin iç sınırları sürüklenerek daraltılır. Çift tıklama varsayılan genişliği geri getirir.
+- Kopyala ve sil düğmeleri mesaj satırının, kanal ekleme düğmeleri ilgili başlığın üzerine gelince gösterilir.

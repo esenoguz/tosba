@@ -14,6 +14,9 @@ use sonora::config::{EchoCanceller, NoiseSuppression, NoiseSuppressionLevel};
 use sonora::{AudioProcessing, Config, StreamConfig as AudioConfig};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
 
+mod loudness;
+use loudness::Loudness;
+
 const RATE: u32 = 48_000;
 const FRAME: usize = 480;
 const PACKET: usize = 2 * FRAME;
@@ -72,7 +75,8 @@ pub fn test(settings: &Settings) -> Result<MicTest> {
 }
 
 pub struct Live {
-    pub outgoing: Receiver<(bool, Vec<u8>)>,
+    // Gate (including release), personal voice level (0–3), unmodified Opus.
+    pub outgoing: Receiver<(bool, u8, Vec<u8>)>,
     pub incoming: SyncSender<Incoming>,
     pub muted: Arc<AtomicBool>,
     pub errors: Receiver<String>,
@@ -96,7 +100,7 @@ impl Live {
 }
 
 struct Worker {
-    outgoing: SyncSender<(bool, Vec<u8>)>,
+    outgoing: SyncSender<(bool, u8, Vec<u8>)>,
     incoming: Receiver<Incoming>,
     muted: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
@@ -348,6 +352,7 @@ fn volume(block: &mut [f32], percent: u32) {
 struct Gate {
     floor: f32,
     hold: u8,
+    voiced: bool,
 }
 
 impl Gate {
@@ -355,6 +360,7 @@ impl Gate {
         Self {
             floor: 0.001,
             hold: 0,
+            voiced: false,
         }
     }
     fn active(&mut self, rms: f32, auto: bool, sensitivity: u32) -> bool {
@@ -366,7 +372,8 @@ impl Gate {
             // -20 to -70 dBFS, midpoint -45 dBFS.
             10.0f32.powf(-1.0 - sensitivity.min(100) as f32 * 0.025)
         };
-        if rms >= threshold {
+        self.voiced = rms >= threshold;
+        if self.voiced {
             self.hold = 11;
         } else if self.hold > 0 {
             self.hold -= 1;
@@ -503,6 +510,7 @@ impl Worker {
         }
         let mut preview = self.test.as_ref().map(|t| Preview::new(t.1.clone()));
         let mut gate = Gate::new();
+        let mut loudness = Loudness::default();
         let mut cool_down = 0;
 
         let mut speakers = HashMap::new();
@@ -556,9 +564,18 @@ impl Worker {
                                 processor.apply_config(processor_config(&current));
                                 gate = Gate::new();
                             }
+                            if current.input_volume != options.input_volume
+                                || current.noise != options.noise
+                                || current.echo != options.echo
+                                || current.auto_sensitivity != options.auto_sensitivity
+                                || current.sensitivity != options.sensitivity
+                            {
+                                loudness = Loudness::default();
+                            }
                             if current.ptt != options.ptt || current.ptt_key != options.ptt_key {
                                 captured = 0;
                                 gate = Gate::new();
+                                loudness.pause();
                             }
                             options = current;
                         }
@@ -587,6 +604,7 @@ impl Worker {
                             cool_down -= 1;
                         }
                         gate.hold = 0;
+                        loudness.pause();
                         captured = 0;
                         continue;
                     }
@@ -598,12 +616,16 @@ impl Worker {
                         let speaking =
                             gate.active(rms, options.auto_sensitivity, options.sensitivity);
                         if !options.ptt && !speaking {
+                            loudness.pause();
                             continue;
                         }
                         let mut packet = [0_u8; 1275];
                         let size = encoder.encode_float(&capture, &mut packet)?;
                         if !self.muted.load(Ordering::Acquire) && !TESTING.load(Ordering::Acquire) {
-                            let _ = self.outgoing.try_send((speaking, packet[..size].to_vec()));
+                            let level = loudness.observe(rms, gate.voiced);
+                            let _ =
+                                self.outgoing
+                                    .try_send((speaking, level, packet[..size].to_vec()));
                         }
                     }
                 }
@@ -659,7 +681,9 @@ mod tests {
         let mut gate = Gate::new();
         assert!(!gate.active(0.003, false, 0));
         assert!(gate.active(0.003, false, 100));
+        assert!(gate.voiced);
         assert!(gate.active(0.0, false, 100));
+        assert!(!gate.voiced, "A held gate is not a new voice sample");
         for _ in 0..11 {
             gate.active(0.0, false, 100);
         }

@@ -1,0 +1,147 @@
+use super::*;
+
+pub(super) fn schema(db: &Connection) -> Result<()> {
+    db.execute_batch("CREATE TABLE IF NOT EXISTS space_roles(
+        space_id INTEGER NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
+        name_key TEXT NOT NULL REFERENCES accounts(name_key) ON UPDATE CASCADE ON DELETE CASCADE,
+        role TEXT NOT NULL CHECK(role IN ('owner','admin','member','readonly')),
+        PRIMARY KEY(space_id,name_key)
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS one_owner ON space_roles(space_id) WHERE role='owner';
+    INSERT OR IGNORE INTO space_roles(space_id,name_key,role)
+        SELECT m.space_id,m.name_key,'owner' FROM space_members m
+        WHERE m.space_id<>1 AND m.rowid IN (SELECT min(rowid) FROM space_members GROUP BY space_id);")?;
+    ensure_public_owner(db)
+}
+
+pub(super) fn ensure_public_owner(db: &Connection) -> Result<()> {
+    db.execute(
+        "INSERT OR IGNORE INTO space_roles(space_id,name_key,role)
+        SELECT 1,name_key,'owner' FROM accounts
+        WHERE NOT EXISTS(SELECT 1 FROM space_roles WHERE space_id=1 AND role='owner')
+        ORDER BY rowid LIMIT 1",
+        [],
+    )?;
+    Ok(())
+}
+
+fn parse_role(value: &str) -> Role {
+    match value {
+        "owner" => Role::Owner,
+        "admin" => Role::Admin,
+        "readonly" => Role::ReadOnly,
+        _ => Role::Member,
+    }
+}
+
+impl Link {
+    pub(super) fn can_manage(&self) -> bool {
+        matches!(self.role, Role::Owner | Role::Admin)
+    }
+}
+
+impl Room {
+    pub(super) fn role_for(&self, space: i64, key: &str) -> Result<Role> {
+        let role = self
+            .db
+            .query_row(
+                "SELECT role FROM space_roles WHERE space_id=?1 AND name_key=?2",
+                (space, key),
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?;
+        Ok(role.as_deref().map(parse_role).unwrap_or_default())
+    }
+
+    pub(super) fn admin(&self, id: u8) -> Result<()> {
+        let actor = &self.members[&id];
+        if !actor.can_manage() {
+            return actor.notice("Bu işlem için yönetici yetkisi gerekiyor.");
+        }
+        let mut stmt=self.db.prepare_cached(
+            "SELECT a.name,coalesce(r.role,'member') FROM accounts a
+             LEFT JOIN space_roles r ON r.name_key=a.name_key AND r.space_id=?1
+             WHERE ?1=1 OR EXISTS(SELECT 1 FROM space_members m WHERE m.space_id=?1 AND m.name_key=a.name_key)
+             ORDER BY CASE r.role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 ELSE 2 END,a.name_key LIMIT 500"
+        )?;
+        let rows = stmt.query_map([actor.space], |row| {
+            Ok((row.get(0)?, parse_role(&row.get::<_, String>(1)?)))
+        })?;
+        actor.send(Reply::Admin {
+            space: actor.space,
+            members: rows.collect::<rusqlite::Result<_>>()?,
+        })
+    }
+
+    pub(super) fn rename_space(&self, id: u8, name: &str) -> Result<()> {
+        let actor = &self.members[&id];
+        if actor.role != Role::Owner {
+            return actor.notice("Sunucu adını yalnızca sahibi değiştirebilir.");
+        }
+        let name = name.trim();
+        if !(1..=32).contains(&name.chars().count()) || name.chars().any(char::is_control) {
+            return actor.notice("Sunucu adı 1–32 karakter olmalı.");
+        }
+        self.db
+            .execute("UPDATE spaces SET name=?1 WHERE id=?2", (name, actor.space))?;
+        for online in self.members.values().filter(|l| l.opted_in) {
+            let items = self.spaces(&online.user.name.to_lowercase())?;
+            if items.iter().any(|s| s.id == actor.space) {
+                let _ = online.send(Reply::Membership(items));
+            }
+        }
+        actor.notice("Sunucu adı güncellendi.")
+    }
+
+    pub(super) fn set_role(&mut self, id: u8, name: &str, role: Role) -> Result<()> {
+        let actor = &self.members[&id];
+        if actor.role != Role::Owner {
+            return actor.notice("Rolleri yalnızca sunucu sahibi değiştirebilir.");
+        }
+        let space = actor.space;
+        let key = name.trim().to_lowercase();
+        if self.account(name)?.is_none() || !self.spaces(&key)?.iter().any(|s| s.id == space) {
+            return actor.notice("Üye bulunamadı.");
+        }
+        let db_role = match role {
+            Role::Owner => return actor.notice("Sunucu sahibi değiştirilemez."),
+            Role::Admin => "admin",
+            Role::Member => "member",
+            Role::ReadOnly => "readonly",
+        };
+        if self.role_for(space, &key)? == Role::Owner {
+            return actor.notice("Sunucu sahibi değiştirilemez.");
+        }
+        self.db.execute(
+            "INSERT INTO space_roles(space_id,name_key,role) VALUES (?1,?2,?3)
+            ON CONFLICT(space_id,name_key) DO UPDATE SET role=excluded.role",
+            (space, &key, db_role),
+        )?;
+        if let Some(target) = self
+            .members
+            .values_mut()
+            .find(|l| l.space == space && l.user.name.to_lowercase() == key)
+        {
+            target.role = role;
+            let _ = target.send(Reply::Role { space, role });
+            if role == Role::ReadOnly {
+                // Invalidate direct peers and queued packets before processing any
+                // more input; only a server-mediated screen watch is allowed.
+                let had_voice = target.user.voice;
+                target.user.session = rand::random();
+                target.user.voice = false;
+                target.user.voice_channel = -1;
+                target.user.voice_since = 0;
+                target.user.sharing = false;
+                target.user.watching = false;
+                let target_id = target.user.id;
+                self.cancel_channel_upload(target_id)?;
+                self.roster(space);
+                if had_voice {
+                    let _ = self.members[&target_id].send(Reply::VoiceReady(-1));
+                }
+            }
+        }
+        self.admin(id)
+    }
+}

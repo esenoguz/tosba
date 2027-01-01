@@ -13,7 +13,12 @@ pub struct User {
     pub id: u8,
     pub session: u64,
     pub name: String,
+    #[serde(default)]
+    pub skin: Option<u8>,
     pub voice: bool,
+    pub voice_channel: i64,
+    #[serde(default)]
+    pub voice_since: u64,
     pub muted: bool,
     pub sharing: bool,
     pub watching: bool,
@@ -23,17 +28,62 @@ pub struct User {
 pub struct Space {
     pub id: i64,
     pub name: String,
-    pub invite: String,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Channel {
+    pub id: i64,
+    pub name: String,
+    pub voice: bool,
 }
 
 #[derive(Serialize, Deserialize)]
 pub enum Request {
+    Admin,
+    RenameSpace(String),
+    SetRole {
+        name: String,
+        role: Role,
+    },
+    Delete(i64),
+    Upload {
+        peer: Option<String>,
+        name: String,
+        size: u64,
+        space: i64,
+        channel: i64,
+    },
+    Part {
+        id: i64,
+        offset: u64,
+        data: String,
+    },
+    Cancel(i64),
+    Download {
+        id: i64,
+        offset: u64,
+    },
+    CrewHello,
+    SharedCrew,
+    Expression(u8),
     CheckUpdate,
     Spaces,
     CreateSpace(String),
-    JoinSpace(String),
+    AddMember(String),
+    CreateChannel {
+        name: String,
+        voice: bool,
+    },
+    OpenText(i64),
+    VoiceChannel(i64),
+    Inbox,
+    OpenDm(String),
+    Direct {
+        to: String,
+        text: String,
+    },
     SwitchSpace(i64),
     Photo(String),
+    Skin(u8),
     Account {
         name: String,
         password: String,
@@ -50,6 +100,52 @@ pub enum Request {
 
 #[derive(Serialize, Deserialize)]
 pub enum Reply {
+    Whisper {
+        from: String,
+        to: String,
+        at: u64,
+    },
+    Admin {
+        space: i64,
+        members: Vec<(String, Role)>,
+    },
+    Role {
+        space: i64,
+        role: Role,
+    },
+    Deleted(i64),
+    Ready {
+        id: i64,
+        offset: u64,
+    },
+    Data {
+        id: i64,
+        offset: u64,
+        data: String,
+    },
+    FileError(String),
+    Mention(i64),
+    TextReady(i64),
+    VoiceReady(i64),
+    Membership(Vec<Space>),
+    Channels {
+        items: Vec<Channel>,
+        active: i64,
+    },
+    Inbox(Vec<String>),
+    DmHistory {
+        peer: String,
+        items: Vec<Post>,
+    },
+    Direct {
+        peer: String,
+        post: Post,
+    },
+    Expression {
+        name: String,
+        at: u64,
+        level: u8,
+    },
     Update(String),
     Spaces {
         active: i64,
@@ -63,9 +159,24 @@ pub enum Reply {
         turn_pass: String,
     },
     Users(Vec<User>),
-    Chat(String, String),
+    Chat(Post),
+    Past(Post),
     Signal(u8, u64, String),
     Notice(String),
+}
+
+#[test]
+fn skin_is_optional_in_legacy_rosters_and_accepts_zero() {
+    let mut user: User = serde_json::from_str(
+        r#"{"id":0,"session":42,"name":"A","voice_channel":-1,"voice":false,"muted":false,"sharing":false,"watching":false}"#,
+    )
+    .unwrap();
+    assert_eq!(user.skin, None);
+    for id in 0..=9 {
+        user.skin = Some(id);
+        let json = serde_json::to_string(&user).unwrap();
+        assert_eq!(serde_json::from_str::<User>(&json).unwrap().skin, Some(id));
+    }
 }
 
 pub fn json(value: &impl Serialize) -> Message {
@@ -98,4 +209,40 @@ pub fn unpack(buf: &[u8]) -> Option<(u8, u16, u64, &[u8])> {
         u64::from_be_bytes(buf[3..HEADER].try_into().ok()?),
         body,
     ))
+}
+
+pub fn name_char(c: char) -> bool {
+    c.is_alphanumeric() || matches!(c, '_' | '-')
+}
+pub fn mentions(body: &str, me: &str) -> bool {
+    body.match_indices('@').any(|(i, _)| {
+        !body[..i].chars().next_back().is_some_and(name_char)
+            && body[i + 1..]
+                .split(|c| !name_char(c))
+                .next()
+                .is_some_and(|n| n.to_lowercase() == me.to_lowercase())
+    })
+}
+
+pub const FILE_LIMIT: u64 = 20 * 1024 * 1024;
+pub const FILE_CHUNK: usize = 192 * 1024;
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Attachment {
+    pub name: String,
+    pub size: u64,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Post {
+    pub id: i64,
+    pub name: String,
+    pub text: String,
+    pub file: Option<Attachment>,
+}
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Role {
+    Owner,
+    Admin,
+    #[default]
+    Member,
+    ReadOnly,
 }

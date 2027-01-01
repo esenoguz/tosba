@@ -2,12 +2,21 @@
 //! Network and media workers communicate only through the model channels.
 #![allow(unsafe_op_in_unsafe_fn)]
 
+mod crew;
+pub(crate) mod instance;
 mod overlay;
+mod panels;
 mod photos;
 mod picker;
+mod posts;
+use panels::Hover;
 mod preferences;
+mod social;
+mod textbox;
+use crate::wire::{Post, Role};
 mod spaces;
 mod tray;
+mod welcome;
 use crate::model::{Action, Bridge, Event, Member, VoicePath};
 use crate::settings;
 use anyhow::{Context, Result, ensure};
@@ -46,8 +55,60 @@ const WIN_MAX: i32 = 110;
 const WIN_CLOSE: i32 = 111;
 const GEAR: i32 = 112;
 const SPACE_INPUT: i32 = 113;
-const TITLE: i32 = 26;
-const CAPTION_WIDTH: i32 = 34;
+const EYE: i32 = 114;
+const EYE2: i32 = 115;
+const CLIP: i32 = 116;
+const READER: i32 = 117;
+const MODAL_INSET: i32 = 26;
+const CAPTION_WIDTH: i32 = 38;
+const WINDOW_TOOLS: i32 = 8 + 3 * CAPTION_WIDTH + 10;
+fn people_left(w: i32) -> i32 {
+    w - WINDOW_TOOLS - 48
+}
+#[derive(Clone, Copy)]
+enum Chrome {
+    Login,
+    Room { side: i32, dm: bool },
+    Modal,
+}
+impl Chrome {
+    fn inset(self) -> i32 {
+        if matches!(self, Self::Modal) {
+            MODAL_INSET
+        } else {
+            0
+        }
+    }
+    fn bounds(self, w: i32, id: i32) -> RECT {
+        let (y, height) = if matches!(self, Self::Modal) {
+            (0, MODAL_INSET)
+        } else {
+            (9, 32)
+        };
+        rect(
+            w - 8 - (WIN_CLOSE + 1 - id) * CAPTION_WIDTH,
+            y,
+            CAPTION_WIDTH,
+            height,
+        )
+    }
+    fn drag(self, x: i32, y: i32, w: i32) -> bool {
+        match self {
+            Self::Modal => y < MODAL_INSET && x < w - WINDOW_TOOLS,
+            Self::Login => y < HEADER && x < w - WINDOW_TOOLS,
+            Self::Room { side, dm } => {
+                y < HEADER
+                    && x >= side + 5
+                    && x < if dm {
+                        w - WINDOW_TOOLS
+                    } else {
+                        people_left(w) - 4
+                    }
+            }
+        }
+    }
+}
+
 const RAIL: i32 = 68;
 const SIDE: i32 = RAIL + 232;
 const HEADER: i32 = 50;
@@ -170,19 +231,48 @@ impl Drop for Fonts {
 }
 
 struct Message {
-    name: String,
-    body: String,
+    post: Post,
     height: i32,
+    grouped: bool,
 }
-
+impl Message {
+    fn body(&self, mut r: RECT) -> RECT {
+        if self.grouped {
+            r.right -= 66;
+        } else {
+            r.top += 24;
+        }
+        r
+    }
+}
 #[derive(Default)]
 struct State {
+    left_trim: i32,
+    right_trim: i32,
+    hovered: Hover,
+    role: Role,
+    admin: Vec<(String, Role)>,
+    hit_rows: Vec<(i64, RECT)>,
+    viewport: RECT,
     spaces: Vec<crate::wire::Space>,
+    channels: Vec<crate::wire::Channel>,
+    text_id: i64,
+    dm: bool,
+    peer: Option<String>,
+    inbox: Vec<String>,
+    unread: Vec<String>,
+    tagged: Vec<i64>,
+    side_scroll: i32,
+    collapsed: bool,
+    mentions: Vec<String>,
+    choice: usize,
+
     active: i64,
     switching: bool,
     me: Option<String>,
     waiting: bool,
     register: bool,
+    welcome: Option<welcome::Welcome>,
     members: Vec<Member>,
     messages: VecDeque<Message>,
     layout_key: (i32, i32),
@@ -193,6 +283,17 @@ struct State {
 }
 
 impl State {
+    fn manages(&self) -> bool {
+        matches!(self.role, Role::Owner | Role::Admin)
+    }
+    fn writable(&self) -> bool {
+        !self.switching
+            && if self.dm {
+                self.peer.is_some()
+            } else {
+                self.role != Role::ReadOnly
+            }
+    }
     fn own(&self) -> Option<&Member> {
         self.members
             .iter()
@@ -214,7 +315,7 @@ impl State {
             SWITCH_AUTH if self.register => ("Hesabın var mı? Giriş yap", "", PANEL, rgb(0x9dbdff)),
             SWITCH_AUTH => ("Hesabın yok mu? Kayıt ol", "", PANEL, rgb(0x9dbdff)),
             SEND => ("Gönder", "\u{e724}", BRAND, TEXT),
-            VOICE if own.is_some_and(|m| m.voice) => ("Sesten çık", "\u{e711}", DANGER, RED),
+            VOICE if own.is_some_and(|m| m.voice) => ("Sesten çık", "\u{e137}", DOCK, RED),
             VOICE => ("Sese katıl", "\u{e7f6}", PANEL, MUTED),
             MUTE if own.is_some_and(|m| m.muted) => ("Mik. aç", "\u{e720}", DANGER, RED),
             MUTE => ("Sessize al", "\u{e74f}", FIELD, TEXT),
@@ -227,7 +328,11 @@ impl State {
 }
 
 struct Ui {
+    chrome: Cell<Chrome>,
+    divider: Cell<Option<bool>>,
+    region_fallback: bool,
     picker: RefCell<Option<picker::Picker>>,
+    crew: RefCell<crew::Crew>,
     overlay: RefCell<overlay::Overlay>,
     space_dialog: Cell<Option<spaces::Dialog>>,
     rail_hover: Cell<i64>,
@@ -249,18 +354,19 @@ impl Ui {
     }
 
     unsafe fn create_controls(&self) -> Result<()> {
-        for id in NAME..=SPACE_INPUT {
-            let edit = matches!(id, NAME | PASSWORD | CONFIRM | CHAT | SPACE_INPUT);
-            let class = if edit { w!("EDIT") } else { w!("BUTTON") };
-            let style = match id {
-                PASSWORD | CONFIRM => ES_AUTOHSCROLL | ES_PASSWORD,
-                NAME | CHAT | SPACE_INPUT => ES_AUTOHSCROLL,
-                _ => BS_OWNERDRAW,
-            };
+        for id in NAME..=READER {
+            if textbox::FIELDS.contains(&id) {
+                textbox::create(self.hwnd, id)?;
+                continue;
+            }
+            let style = BS_OWNERDRAW;
+            let class = w!("BUTTON");
             let hwnd = CreateWindowExW(
                 0,
                 class,
                 match id {
+                    CLIP => w!("Dosya gönder (20 MB)"),
+                    EYE | EYE2 => w!("Parolayı göster"),
                     GEAR => w!("Kullanıcı ayarları"),
                     WIN_MIN => w!("Simge durumuna küçült"),
                     WIN_MAX => w!("Ekranı kapla"),
@@ -268,7 +374,7 @@ impl Ui {
                     _ => w!(""),
                 },
                 WS_CHILD
-                    | (if id < WIN_MIN || id == GEAR || id == SPACE_INPUT {
+                    | (if id < WIN_MIN || id == GEAR || id >= SPACE_INPUT {
                         WS_TABSTOP
                     } else {
                         0
@@ -284,19 +390,6 @@ impl Ui {
                 null(),
             );
             ensure!(!hwnd.is_null(), "Windows denetimi oluşturulamadı ({id})");
-            if edit {
-                let (limit, hint) = match id {
-                    SPACE_INPUT => (64, w!("")),
-                    NAME => (40, w!("Kullanıcı adı")),
-                    // Win32 limits UTF-16 code units. Validate the actual character
-                    // count on submit instead of truncating a long pasted password.
-                    PASSWORD => (512, w!("Parola")),
-                    CONFIRM => (512, w!("Parolayı doğrula")),
-                    _ => (2000, w!("#genel kanalına mesaj gönder")),
-                };
-                SendMessageW(hwnd, EM_SETLIMITTEXT, limit, 0);
-                SendMessageW(hwnd, EM_SETCUEBANNER, 1, hint as isize);
-            }
         }
         let options = settings::get();
         SetWindowTextW(self.child(NAME), wide(&options.name).as_ptr());
@@ -313,44 +406,61 @@ impl Ui {
     }
 
     unsafe fn apply_font(&self) {
-        let font = self.fonts.borrow().edit;
-        for id in [NAME, PASSWORD, CONFIRM, CHAT, SPACE_INPUT] {
-            SendMessageW(self.child(id), WM_SETFONT, font as usize, 1);
+        let f = self.fonts.borrow();
+        for id in textbox::FIELDS {
+            textbox::font(self.child(id), if id == READER { f.body } else { f.edit });
         }
     }
-
     unsafe fn size(&self) -> (i32, i32) {
         let mut bounds = RECT::default();
         GetClientRect(self.hwnd, &mut bounds);
         let dpi = self.dpi.get();
         (
             (bounds.right * 96 + dpi / 2) / dpi,
-            ((bounds.bottom - scaled(TITLE, dpi)) * 96 + dpi / 2) / dpi,
+            ((bounds.bottom - scaled(self.chrome.get().inset(), dpi)) * 96 + dpi / 2) / dpi,
         )
     }
 
     unsafe fn layout(&self) {
+        self.hide_reader();
+        let mode = if self.space_dialog.get().is_some()
+            || self.picker.borrow().is_some()
+            || self.prefs.borrow().is_some()
+        {
+            Chrome::Modal
+        } else {
+            let s = self.state.borrow();
+            if s.me.is_some() {
+                Chrome::Room {
+                    side: s.side(),
+                    dm: s.dm,
+                }
+            } else {
+                Chrome::Login
+            }
+        };
+        self.chrome.set(mode);
         let (width, height) = self.size();
         let dpi = self.dpi.get();
         let connected = self.state.borrow().me.is_some();
         let register = self.state.borrow().register;
         let card = auth_card(width, height, register);
         let (x, y) = (card.left, card.top);
-        let end = chat_end(width);
-        let mut bounds = RECT::default();
-        GetClientRect(self.hwnd, &mut bounds);
-        let bw = scaled(CAPTION_WIDTH, dpi);
+        let side = self.state.borrow().side();
+        let end = self.state.borrow().end(width);
         for id in WIN_MIN..=WIN_CLOSE {
             let child = self.child(id);
+            let r = mode.bounds(width, id);
             MoveWindow(
                 child,
-                bounds.right - (WIN_CLOSE + 1 - id) * bw,
-                0,
-                bw,
-                scaled(TITLE, dpi),
+                scaled(r.left, dpi),
+                scaled(r.top, dpi),
+                scaled(r.right, dpi) - scaled(r.left, dpi),
+                scaled(r.bottom, dpi) - scaled(r.top, dpi),
                 1,
             );
             ShowWindow(child, SW_SHOWNA);
+            InvalidateRect(child, null(), 0);
         }
         let max = self.child(WIN_MAX);
         SetWindowTextW(
@@ -364,15 +474,18 @@ impl Ui {
         InvalidateRect(max, null(), 0);
         let controls = [
             (NAME, rect(x + 46, y + 122, 300, 23)),
-            (PASSWORD, rect(x + 46, y + 122 + AUTH_STEP, 300, 23)),
-            (CONFIRM, rect(x + 46, y + 122 + 2 * AUTH_STEP, 300, 23)),
+            (PASSWORD, rect(x + 46, y + 122 + AUTH_STEP, 264, 23)),
+            (CONFIRM, rect(x + 46, y + 122 + 2 * AUTH_STEP, 264, 23)),
+            (EYE, rect(x + 318, y + 118 + AUTH_STEP, 36, 32)),
+            (EYE2, rect(x + 318, y + 118 + AUTH_STEP * 2, 36, 32)),
             (JOIN, rect(x + 32, card.bottom - 166, 328, 42)),
             (SWITCH_AUTH, rect(x + 32, card.bottom - 116, 328, 36)),
-            (CHAT, rect(SIDE + 32, height - 53, end - SIDE - 99, 24)),
+            (CLIP, rect(side + 22, height - 59, 34, 36)),
+            (CHAT, rect(side + 62, height - 53, end - side - 129, 24)),
             (SEND, rect(end - 60, height - 59, 36, 36)),
-            (VOICE, rect(RAIL + 8, 160, 216, 34)),
-            (MUTE, rect(SIDE - 88, height - 46, 36, 36)),
-            (SCREEN, rect(RAIL + 10, height - 96, 212, 34)),
+            (VOICE, rect(side - 48, height - 127, 38, 29)),
+            (MUTE, rect(side - 88, height - 46, 36, 36)),
+            (SCREEN, rect(RAIL + 10, height - 96, side - RAIL - 20, 34)),
         ];
         let tab = self.prefs.borrow().as_ref().map(|p| p.tab);
         let dialog = self.space_dialog.get();
@@ -380,14 +493,14 @@ impl Ui {
         self.position_dialog(width, height, dpi);
         let gear = self.child(GEAR);
         let (gx, gy) = if connected {
-            (SIDE - 46, height - 46)
+            (side - 46, height - 46)
         } else {
             (x + 345, y + 11)
         };
         MoveWindow(
             gear,
             scaled(gx, dpi),
-            scaled(TITLE + gy, dpi),
+            scaled(mode.inset() + gy, dpi),
             scaled(36, dpi),
             scaled(36, dpi),
             1,
@@ -405,12 +518,14 @@ impl Ui {
                 r = preferences::name_rect(width, height);
             }
             let child = self.child(id);
-            let visible = (id >= CHAT) == connected && (id != CONFIRM || register);
+            let visible = ((CHAT..=SCREEN).contains(&id) || id == CLIP) == connected
+                && (!matches!(id, CONFIRM | EYE2) || register)
+                && (id != VOICE || self.state.borrow().own().is_some_and(|m| m.voice));
             if !picking && dialog.is_none() && tab.map_or(visible, |t| t == 0 && id == NAME) {
                 MoveWindow(
                     child,
                     scaled(r.left, dpi),
-                    scaled(TITLE, dpi) + scaled(r.top, dpi),
+                    scaled(mode.inset(), dpi) + scaled(r.top, dpi),
                     scaled((r.right - r.left).max(1), dpi),
                     scaled(r.bottom - r.top, dpi),
                     1,
@@ -434,6 +549,7 @@ impl Ui {
             }
             let enabled = match id {
                 JOIN | SWITCH_AUTH => !state.waiting,
+                SEND => state.writable() && IsWindowEnabled(self.child(CHAT)) != 0,
                 MUTE => state.own().is_some_and(|m| m.voice),
                 _ => true,
             };
@@ -464,11 +580,20 @@ impl Ui {
             return;
         }
         let connected = self.state.borrow().me.is_some();
+        if matches!(id, EYE | EYE2) && !connected {
+            self.password_eye(id, false);
+            return;
+        }
+        if id == CLIP && connected {
+            self.pick_upload();
+            return;
+        }
         if connected != (id >= CHAT) || IsWindowEnabled(self.child(id)) == 0 {
             return;
         }
         let action = match id {
             SWITCH_AUTH => {
+                self.mask_passwords();
                 let register = !self.state.borrow().register;
                 self.state.borrow_mut().register = register;
                 self.status("");
@@ -531,7 +656,15 @@ impl Ui {
                     self.status("En fazla 1000 karakter gönderebilirsin.");
                     return;
                 }
-                Action::Send(text)
+                {
+                    let s = self.state.borrow();
+                    if s.dm {
+                        let Some(to) = s.peer.clone() else { return };
+                        Action::Direct { to, text }
+                    } else {
+                        Action::Send(text)
+                    }
+                }
             }
             VOICE => Action::Voice(!self.state.borrow().own().is_some_and(|m| m.voice)),
             MUTE => Action::Mute(!self.state.borrow().own().is_some_and(|m| m.muted)),
@@ -574,6 +707,9 @@ impl Ui {
         let mut page = false;
         let mut changed_space = false;
         let mut space_reply = false;
+        let mut context = false;
+        let mut permissions = false;
+        let mut posts_changed = false;
         let mut state = self.state.borrow_mut();
         for _ in 0..256 {
             let event = match self.bridge.events.try_recv() {
@@ -586,9 +722,91 @@ impl Ui {
             };
             changed = true;
             match event {
+                Event::Admin { space, members } => {
+                    if state.active == space {
+                        state.admin = members;
+                    }
+                }
+                Event::Role { space, role } => {
+                    if state.active == space && state.role != role {
+                        state.role = role;
+                        if !state.manages() {
+                            state.admin.clear();
+                        }
+                        permissions = true;
+                        buttons = true;
+                    }
+                }
+                Event::Deleted(id) => {
+                    state.messages.retain(|m| m.post.id != id);
+                    state.hit_rows.retain(|(mid, _)| *mid != id);
+                    posts_changed = true;
+                }
+                Event::Membership(items) => state.spaces = items,
+                Event::Channels { items, active } => {
+                    state.channels = items;
+                    if state.text_id != active {
+                        state.text_id = active;
+                        if !state.dm {
+                            state.clear_chat();
+                            context = true;
+                        }
+                    }
+                }
+                Event::Mention(id) => {
+                    if !state.tagged.contains(&id) {
+                        state.tagged.push(id);
+                    }
+                }
+                Event::TextReady(active) => {
+                    state.tagged.retain(|id| *id != active);
+                    state.text_id = active;
+                    if !state.dm {
+                        state.clear_chat();
+                        context = true;
+                    }
+                }
+                Event::Inbox(names) => {
+                    state.inbox = names;
+                }
+                Event::DmHistory { peer, items } => {
+                    if state.dm && state.peer.as_ref() == Some(&peer) {
+                        state.clear_chat();
+                        posts_changed = true;
+                        for post in items {
+                            state.append_message(post);
+                        }
+                    }
+                }
+                Event::Whisper { from, to, at } => {
+                    self.crew
+                        .borrow_mut()
+                        .shared_whisper(&state.members, &from, &to, at)
+                }
+                Event::Direct { peer, post } => {
+                    if state.dm && state.peer.as_ref() == Some(&peer) {
+                        state.append_message(post);
+                        posts_changed = true;
+                    } else if state.me.as_ref() != Some(&post.name) && !state.unread.contains(&peer)
+                    {
+                        state.unread.push(peer.clone());
+                    }
+                    state.inbox.retain(|n| n != &peer);
+                    state.inbox.insert(0, peer);
+                }
                 Event::Spaces { active, items } => {
                     let switched = state.active != 0 && active != state.active;
                     if switched {
+                        state.role = Role::Member;
+                        state.admin.clear();
+                        state.dm = false;
+                        state.peer = None;
+                        state.side_scroll = 0;
+                        state.channels.clear();
+                        state.tagged.clear();
+                        state.text_id = 0;
+                        context = true;
+                        self.crew.borrow_mut().reset();
                         state.messages.clear();
                         state.members.clear();
                         state.scroll = 0;
@@ -611,10 +829,12 @@ impl Ui {
                     photos::store(items);
                     self.overlay.borrow_mut().invalidate();
                 }
-                Event::Connected(name) => {
+                Event::Connected { name, created } => {
+                    self.crew.borrow_mut().reset();
                     self.space_dialog.set(None);
                     photos::clear();
                     *state = State {
+                        welcome: created.then(welcome::Welcome::default),
                         me: Some(name),
                         switching: true,
                         ..State::default()
@@ -622,6 +842,7 @@ impl Ui {
                     page = true;
                 }
                 Event::Disconnected(reason) => {
+                    self.crew.borrow_mut().reset();
                     self.space_dialog.set(None);
                     photos::clear();
                     let register = state.register;
@@ -634,19 +855,37 @@ impl Ui {
                     break;
                 }
                 Event::Status(status) => state.status = status,
+                Event::Expression { name, at, level } => {
+                    self.crew.borrow_mut().expression(name, at, level)
+                }
+                Event::Clock(ms, when) => self.crew.borrow_mut().clock(ms, when),
                 Event::Members(list) => {
                     state.members = list;
+                    if state.own().is_some_and(|m| m.skin.is_some()) {
+                        state.welcome = None;
+                    }
                     buttons = true;
                 }
-                Event::Message { name, text } => {
-                    if state.messages.len() == 100 {
-                        state.messages.pop_front();
+                Event::Past(post) => {
+                    if !state.dm {
+                        state.append_message(post);
+                        posts_changed = true;
                     }
-                    state.messages.push_back(Message {
-                        name,
-                        body: text,
-                        height: 0,
-                    });
+                }
+                Event::Message(post) => {
+                    if state.dm {
+                        continue;
+                    }
+                    if !post.text.is_empty() {
+                        self.crew.borrow_mut().message(
+                            &state.members,
+                            state.me.as_deref(),
+                            &post.name,
+                            &post.text,
+                        );
+                    }
+                    state.append_message(post);
+                    posts_changed = true;
                 }
                 Event::Watching(active) => {
                     state.watching = active;
@@ -662,8 +901,17 @@ impl Ui {
             self.dismiss_picker();
         }
         if space_reply || page {
-            EnableWindow(self.child(CHAT), 1);
+            self.chat_enabled();
             EnableWindow(self.child(SPACE_INPUT), 1);
+        }
+        if posts_changed {
+            self.hide_reader();
+        }
+        if permissions {
+            self.chat_enabled();
+        }
+        if context || page || changed_space {
+            self.update_chat();
         }
         if changed_space {
             SetWindowTextW(self.child(CHAT), w!(""));
@@ -672,6 +920,7 @@ impl Ui {
             SetFocus(self.child(CHAT));
         }
         if page {
+            self.mask_passwords();
             SetWindowTextW(self.child(CHAT), w!(""));
             if connected {
                 let mut p = (*settings::get()).clone();
@@ -708,6 +957,14 @@ impl Ui {
             }
         }
         if page || buttons {
+            let visible = self.state.borrow().own().is_some_and(|m| m.voice);
+            if visible != (IsWindowVisible(self.child(VOICE)) != 0)
+                && self.prefs.borrow().is_none()
+                && self.space_dialog.get().is_none()
+                && self.picker.borrow().is_none()
+            {
+                self.layout();
+            }
             self.refresh_buttons();
         }
         if changed {
@@ -716,6 +973,7 @@ impl Ui {
     }
 
     unsafe fn scroll(&self, change: i32) {
+        self.hide_reader();
         let mut state = self.state.borrow_mut();
         state.scroll = (state.scroll + change).clamp(0, state.max_scroll);
         drop(state);
@@ -827,21 +1085,7 @@ impl Ui {
     unsafe fn login(&self, dc: HDC, fonts: &Fonts, state: &State, width: i32, height: i32) {
         let card = auth_card(width, height, state.register);
         let (x, y) = (card.left, card.top);
-        panel(dc, rect(0, 0, width + 1, height + 1), BRAND, 0);
-        for (i, level) in [16, 30, 54, 37, 74, 46, 24, 12, 33, 19]
-            .into_iter()
-            .cycle()
-            .take((width / 23 + 1) as usize)
-            .enumerate()
-        {
-            let h = level * height / 145;
-            panel(
-                dc,
-                rect(i as i32 * 23, height / 2 - h / 2, 13, h),
-                rgb(0x6874f5),
-                7,
-            );
-        }
+        panel(dc, rect(0, 0, width + 1, height + 1), BG, 0);
         panel(dc, card, LINE, 14);
         panel(dc, rect(x + 1, y + 1, 390, card.bottom - y - 2), PANEL, 13);
         logo(dc, fonts, x + 137, y + 17);
@@ -888,115 +1132,24 @@ impl Ui {
     }
 
     unsafe fn room(&self, dc: HDC, fonts: &Fonts, state: &mut State, width: i32, height: i32) {
-        let end = chat_end(width);
+        let side = state.side();
+        let end = state.end(width);
         let own = state.own();
         let voice = own.is_some_and(|m| m.voice);
-        let members = &state.members;
-        let n = members.iter().filter(|m| m.voice).count() as i32;
         let left = RAIL + 16;
         let dock = height - 129;
-        // Server rail and channels
         panel(dc, rect(0, 0, RAIL, height), DEEP, 0);
-        panel(dc, rect(RAIL, 0, SIDE - RAIL, height), PANEL, 0);
         panel(
             dc,
-            rect(end, HEADER, width - end, height - HEADER),
+            rect(RAIL, HEADER, side - RAIL, height - HEADER),
             PANEL,
             0,
         );
         panel(dc, rect(RAIL, HEADER - 1, width - RAIL, 1), DEEP, 0);
         self.rail(dc, fonts, state, height);
-        draw(
-            dc,
-            fonts.small,
-            MUTED,
-            "METİN KANALLARI",
-            rect(left, 63, 200, 22),
-            LINE_TEXT,
-        );
-        panel(dc, rect(RAIL + 8, 89, 216, 34), LINE, 6);
-        draw(
-            dc,
-            fonts.heading,
-            MUTED,
-            "#",
-            rect(left, 87, 24, 35),
-            LINE_TEXT,
-        );
-        draw(
-            dc,
-            fonts.strong,
-            TEXT,
-            "genel",
-            rect(left + 25, 89, 165, 34),
-            LINE_TEXT,
-        );
-        draw(
-            dc,
-            fonts.small,
-            MUTED,
-            "SES KANALLARI",
-            rect(left, 135, 190, 22),
-            LINE_TEXT,
-        );
-        draw(
-            dc,
-            fonts.small,
-            MUTED,
-            &format!("{n}/10"),
-            rect(SIDE - 60, 135, 44, 22),
-            LINE_TEXT | DT_RIGHT,
-        );
-        let step = ((dock - 198) / n.max(1)).clamp(15, 34);
-        let size = (step - 6).clamp(12, 24);
-        for (i, m) in members.iter().filter(|m| m.voice).enumerate() {
-            let y = 196 + i as i32 * step;
-            let talking = m.speaking && !m.muted;
-            let x = left + 17;
-            if step >= 24 {
-                let top = y + (step - size) / 2;
-                if talking {
-                    panel(dc, rect(x - 2, top - 2, size + 4, size + 4), MINT, size);
-                }
-                avatar(dc, fonts, &m.name, x, top, size);
-            } else {
-                panel(
-                    dc,
-                    rect(x + 6, y + step / 2 - 3, 6, 6),
-                    if talking { MINT } else { MUTED },
-                    3,
-                );
-            }
-            draw(
-                dc,
-                if step < 22 { fonts.small } else { fonts.strong },
-                if talking { TEXT } else { MUTED },
-                &m.name,
-                rect(x + 32, y, 113, step),
-                LINE_TEXT,
-            );
-            if m.sharing {
-                draw(
-                    dc,
-                    fonts.small,
-                    RED,
-                    "CANLI",
-                    rect(SIDE - 62, y, 52, step),
-                    LINE_TEXT | DT_RIGHT,
-                );
-            } else if m.muted {
-                draw(
-                    dc,
-                    fonts.symbols,
-                    MUTED,
-                    "\u{e74f}",
-                    rect(SIDE - 36, y, 24, step),
-                    LINE_TEXT,
-                );
-            }
-        }
+        self.sidebar(dc, fonts, state, height);
         // Persistent call controls and current user
-        panel(dc, rect(RAIL, dock, SIDE - RAIL, 129), DOCK, 0);
+        panel(dc, rect(RAIL, dock, side - RAIL, 129), DOCK, 0);
         let signal = if voice { MINT } else { MUTED };
         for i in 0..3 {
             panel(
@@ -1011,14 +1164,19 @@ impl Ui {
             fonts.strong,
             signal,
             if voice {
-                "Ses kanalındasın"
+                state.channel(own.unwrap().voice_channel, true)
             } else {
                 "Ses kanalında değilsin"
             },
-            rect(left + 22, dock, 189, 33),
+            rect(
+                left + 22,
+                dock,
+                side - left - if voice { 72 } else { 26 },
+                33,
+            ),
             LINE_TEXT,
         );
-        panel(dc, rect(RAIL, height - 56, SIDE - RAIL, 1), DEEP, 0);
+        panel(dc, rect(RAIL, height - 56, side - RAIL, 1), DEEP, 0);
         if let Some(me) = &state.me {
             avatar(dc, fonts, me, RAIL + 9, height - 44, 32);
             panel(dc, rect(RAIL + 30, height - 23, 13, 13), DOCK, 7);
@@ -1028,7 +1186,7 @@ impl Ui {
                 fonts.strong,
                 TEXT,
                 me,
-                rect(RAIL + 48, height - 48, 92, 22),
+                rect(RAIL + 48, height - 48, side - RAIL - 138, 22),
                 LINE_TEXT,
             );
             draw(
@@ -1036,97 +1194,17 @@ impl Ui {
                 fonts.small,
                 MUTED,
                 "Bağlı",
-                rect(RAIL + 48, height - 27, 59, 17),
+                rect(RAIL + 48, height - 27, side - RAIL - 138, 17),
                 LINE_TEXT,
             );
         }
-        // Channel header and online members
-        draw(
-            dc,
-            fonts.heading,
-            MUTED,
-            "#",
-            rect(SIDE + 18, 0, 24, HEADER),
-            LINE_TEXT,
-        );
-        draw(
-            dc,
-            fonts.strong,
-            TEXT,
-            "genel",
-            rect(SIDE + 43, 0, 80, HEADER),
-            LINE_TEXT,
-        );
-        let live = members.iter().find(|m| m.sharing);
-        if let Some(m) = live {
-            draw(
-                dc,
-                fonts.strong,
-                RED,
-                &format!("{} yayında", m.name),
-                rect(SIDE + 120, 0, end - SIDE - 136, HEADER),
-                LINE_TEXT | DT_RIGHT,
-            );
-        }
-        draw(
-            dc,
-            fonts.symbols,
-            MUTED,
-            "\u{e716}",
-            rect(end + 17, 0, 24, HEADER),
-            LINE_TEXT,
-        );
-        draw(
-            dc,
-            fonts.small,
-            MUTED,
-            &format!("ÇEVRİMİÇİ — {}", members.len()),
-            rect(end + 42, 0, width - end - 47, HEADER),
-            LINE_TEXT,
-        );
-        let row = ((height - HEADER - 16) / members.len().max(1) as i32).clamp(38, 46);
-        for (i, m) in members.iter().enumerate() {
-            let y = HEADER + 8 + i as i32 * row;
-            let x = end + 15;
-            let top = y + (row - 32) / 2;
-            if m.speaking && !m.muted {
-                panel(dc, rect(x - 2, top - 2, 36, 36), MINT, 18);
-            }
-            avatar(dc, fonts, &m.name, x, top, 32);
-            panel(dc, rect(x + 20, top + 20, 14, 14), PANEL, 7);
-            panel(dc, rect(x + 23, top + 23, 8, 8), MINT, 4);
-            let detail = match m.path {
-                Some(VoicePath::Direct) => "P2P · Doğrudan",
-                Some(VoicePath::Turn) => "TURN · Sunucu",
-                Some(VoicePath::Server) => "WSS · Sunucu",
-                Some(VoicePath::Checking) => "Bağlanıyor…",
-                None if m.sharing => "Yayında",
-                None if m.voice => "Ses kanalında",
-                _ => "",
-            };
-            let w = width - x - 52;
-            draw(
-                dc,
-                fonts.strong,
-                if m.speaking { TEXT } else { MUTED },
-                &m.name,
-                rect(x + 43, y - if detail.is_empty() { 0 } else { 9 }, w, row),
-                LINE_TEXT,
-            );
-            draw(
-                dc,
-                fonts.small,
-                if m.path == Some(VoicePath::Direct) {
-                    MINT
-                } else {
-                    MUTED
-                },
-                detail,
-                rect(x + 43, y + 9, w, row),
-                LINE_TEXT,
-            );
-        }
-        let status = if self.hover.get() == self.child(SCREEN)
+        let live = state.members.iter().find(|m| m.sharing);
+        self.social_header(dc, fonts, state, width);
+        let status = if self.hover.get() == self.child(CLIP) {
+            "Dosya gönder · En fazla 20 MB"
+        } else if self.hover.get() == self.child(VOICE) {
+            "Sesten çık"
+        } else if self.hover.get() == self.child(SCREEN)
             && !state.watching
             && !own.is_some_and(|m| m.sharing)
         {
@@ -1144,42 +1222,53 @@ impl Ui {
             fonts.small,
             MUTED,
             status,
-            rect(SIDE + 18, height - 113, end - SIDE - 36, 40),
+            rect(side + 18, height - 113, end - side - 36, 40),
             WRAP | DT_END_ELLIPSIS,
         );
         panel(
             dc,
-            rect(SIDE + 16, height - 65, end - SIDE - 32, 48),
+            rect(side + 16, height - 65, end - side - 32, 48),
             FIELD,
             9,
         );
+        let banner_height = if let Some(welcome) = &state.welcome {
+            welcome.paint(dc, fonts, side, end, height)
+        } else {
+            0
+        };
         self.history(
             dc,
             fonts,
             state,
             rect(
-                SIDE + 17,
-                HEADER + 14,
-                end - SIDE - 36,
-                height - HEADER - 90 - extra,
+                side + 17,
+                HEADER + 14 + banner_height,
+                end - side - 36,
+                height - HEADER - 90 - extra - banner_height,
             ),
         );
+        self.social_panels(dc, fonts, state, width, height);
     }
 
     unsafe fn history(&self, dc: HDC, fonts: &Fonts, state: &mut State, r: RECT) {
+        state.hit_rows.clear();
+        state.viewport = r;
         let width = r.right - r.left;
         let height = r.bottom - r.top;
         if height <= 0 || width <= 60 {
             return;
         }
         if state.messages.is_empty() {
+            if state.welcome.is_some() {
+                return;
+            }
             let y = r.bottom - 140;
             panel(dc, rect(r.left, y, 60, 60), LINE, 30);
             draw(
                 dc,
                 fonts.display,
                 TEXT,
-                "#",
+                if state.dm { "@" } else { "#" },
                 rect(r.left, y, 60, 60),
                 LINE_TEXT | DT_CENTER,
             );
@@ -1187,7 +1276,7 @@ impl Ui {
                 dc,
                 fonts.heading,
                 TEXT,
-                "#genel kanalına hoş geldin!",
+                &state.greeting(),
                 rect(r.left, y + 68, width, 32),
                 LINE_TEXT,
             );
@@ -1195,7 +1284,11 @@ impl Ui {
                 dc,
                 fonts.body,
                 MUTED,
-                "İlk mesajı sen gönder.",
+                if state.dm && state.peer.is_none() {
+                    "Soldan bir kişi seç."
+                } else {
+                    "İlk mesajı sen gönder."
+                },
                 rect(r.left, y + 103, width, 26),
                 LINE_TEXT,
             );
@@ -1210,19 +1303,33 @@ impl Ui {
         let resized = state.layout_key != layout_key;
         state.layout_key = layout_key;
         let mut total = 0;
+        let mut previous = None;
         for message in &mut state.messages {
-            if resized || message.height == 0 {
+            let grouped = previous == Some(&message.post.name);
+            previous = Some(&message.post.name);
+            if !grouped && total > 0 {
+                total += 12;
+            }
+            if resized || message.height == 0 || grouped != message.grouped {
+                message.grouped = grouped;
+                let body = message.body(rect(0, 0, body_width, height));
                 let lines = draw(
                     dc,
                     fonts.body,
                     TEXT,
-                    &message.body,
-                    rect(0, 0, body_width, height),
+                    &message.post.text,
+                    rect(0, 0, body.right, height),
                     WRAP | DT_CALCRECT,
                 );
-                let row = 24 + lines.max(20) + 20;
+                let row = body.top
+                    + 4
+                    + if message.post.file.is_some() {
+                        52
+                    } else {
+                        lines.max(20)
+                    };
                 if message.height == 0 && state.scroll > 0 {
-                    state.scroll += row;
+                    state.scroll += row + if !grouped && total > 0 { 12 } else { 0 };
                 }
                 message.height = row;
             }
@@ -1231,35 +1338,44 @@ impl Ui {
         state.max_scroll = (total - height).max(0);
         state.scroll = state.scroll.min(state.max_scroll);
         let mut y = r.top - state.max_scroll + state.scroll;
-        for message in &state.messages {
-            let name = &message.name;
+        for (index, message) in state.messages.iter().enumerate() {
+            if index > 0 && !message.grouped {
+                y += 12;
+            }
+            let name = &message.post.name;
             let row = message.height;
             if y >= r.bottom {
                 break;
             }
             if y + row > r.top {
-                avatar(dc, fonts, name, r.left, y + 2, 38);
-                let color = if state.me.as_ref() == Some(name) {
-                    rgb(0xb5baff)
-                } else {
-                    TEXT
-                };
-                draw(
-                    dc,
-                    fonts.strong,
-                    color,
-                    name,
-                    rect(r.left + 48, y, body_width, 21),
-                    LINE_TEXT,
-                );
-                draw(
-                    dc,
-                    fonts.body,
-                    TEXT,
-                    &message.body,
-                    rect(r.left + 48, y + 24, body_width, row - 24),
-                    WRAP,
-                );
+                let bounds = rect(r.left + 48, y, body_width, row);
+                state.hit_rows.push((message.post.id, bounds));
+                if !state.dm
+                    && state
+                        .me
+                        .as_ref()
+                        .is_some_and(|me| social::mentions(&message.post.text, me))
+                {
+                    panel(dc, rect(r.left, y, width, row), rgb(0x39343c), 7);
+                    panel(dc, rect(r.left, y, 3, row), rgb(0xf2bd58), 2);
+                }
+                if !message.grouped {
+                    avatar(dc, fonts, name, r.left, y + 2, 38);
+                    let color = if state.me.as_ref() == Some(name) {
+                        rgb(0xb5baff)
+                    } else {
+                        TEXT
+                    };
+                    draw(
+                        dc,
+                        fonts.strong,
+                        color,
+                        name,
+                        rect(r.left + 48, y, (body_width - 69).max(10), 21),
+                        LINE_TEXT,
+                    );
+                }
+                self.post_body(dc, fonts, state, message, bounds);
             }
             y += row;
         }
@@ -1272,6 +1388,43 @@ impl Ui {
         RestoreDC(dc, saved);
     }
 
+    unsafe fn caption_button(
+        &self,
+        dc: HDC,
+        fonts: &Fonts,
+        mode: Chrome,
+        id: i32,
+        r: RECT,
+        hot: bool,
+        pressed: bool,
+    ) {
+        let bg = match (id, hot, pressed) {
+            (WIN_CLOSE, _, true) => rgb(0xc42b35),
+            (WIN_CLOSE, true, _) => rgb(0xda373c),
+            (_, _, true) => LINE,
+            (_, true, _) => FIELD,
+            _ => BG,
+        };
+        panel(dc, rect(0, 0, r.right + 1, r.bottom + 1), bg, 0);
+        let icon = match id {
+            WIN_MIN => "\u{e921}",
+            WIN_MAX if IsZoomed(self.hwnd) != 0 => "\u{e923}",
+            WIN_MAX => "\u{e922}",
+            _ => "\u{e8bb}",
+        };
+        draw(
+            dc,
+            fonts.caption,
+            if hot || matches!(mode, Chrome::Login) {
+                TEXT
+            } else {
+                MUTED
+            },
+            icon,
+            r,
+            LINE_TEXT | DT_CENTER,
+        );
+    }
     unsafe fn button(&self, item: &DRAWITEMSTRUCT) {
         let id = item.CtlID as i32;
         let dc = item.hDC;
@@ -1284,6 +1437,15 @@ impl Ui {
             (item.rcItem.right * 96 + dpi / 2) / dpi,
             (item.rcItem.bottom * 96 + dpi / 2) / dpi,
         );
+        if id == CLIP {
+            panel(dc, r, FIELD, 0);
+            let hot = self.hover.get() == item.hwndItem || item.itemState & ODS_FOCUS != 0;
+            panel(dc, rect(5, 6, 24, 24), if hot { TEXT } else { MUTED }, 12);
+            panel(dc, rect(10, 17, 14, 2), FIELD, 1);
+            panel(dc, rect(16, 11, 2, 14), FIELD, 1);
+            RestoreDC(dc, saved);
+            return;
+        }
         if id == GEAR || id == MUTE {
             let state = self.state.borrow();
             let hot = self.hover.get() == item.hwndItem || item.itemState & ODS_FOCUS != 0;
@@ -1316,31 +1478,44 @@ impl Ui {
             RestoreDC(dc, saved);
             return;
         }
-        if id >= WIN_MIN {
+        if (WIN_MIN..=WIN_CLOSE).contains(&id) {
             let pressed = item.itemState & ODS_SELECTED != 0;
             let hot = self.hover.get() == item.hwndItem || pressed;
-            let bg = match (id, hot, pressed) {
-                (WIN_CLOSE, _, true) => rgb(0xc42b35),
-                (WIN_CLOSE, true, _) => rgb(0xda373c),
-                (_, _, true) => LINE,
-                (_, true, _) => FIELD,
-                _ => DEEP,
-            };
-            panel(dc, rect(0, 0, r.right + 1, r.bottom + 1), bg, 0);
-            let icon = match id {
-                WIN_MIN => "\u{e921}",
-                WIN_MAX if IsZoomed(self.hwnd) != 0 => "\u{e923}",
-                WIN_MAX => "\u{e922}",
-                _ => "\u{e8bb}",
-            };
-            draw(
+            self.caption_button(
                 dc,
-                self.fonts.borrow().caption,
-                if hot { TEXT } else { MUTED },
-                icon,
+                &self.fonts.borrow(),
+                self.chrome.get(),
+                id,
                 r,
-                LINE_TEXT | DT_CENTER,
+                hot,
+                pressed,
             );
+            RestoreDC(dc, saved);
+            return;
+        }
+        if id == VOICE {
+            let hot = self.hover.get() == item.hwndItem
+                || item.itemState & (ODS_SELECTED | ODS_FOCUS) != 0;
+            panel(dc, r, DOCK, 0);
+            if hot {
+                panel(dc, r, rgb(0xd63b47), 8);
+            }
+            let fg = if hot { TEXT } else { rgb(0xff737b) };
+            let (cx, cy) = (r.right / 2, r.bottom / 2);
+            for i in -11i32..=11 {
+                let y = cy - 5 + i * i / 27;
+                panel(
+                    dc,
+                    rect(cx + i, y, 2, if i.abs() >= 7 { 6 } else { 3 }),
+                    fg,
+                    1,
+                );
+            }
+            RestoreDC(dc, saved);
+            return;
+        }
+        if matches!(id, EYE | EYE2) {
+            self.draw_eye(dc, id, r);
             RestoreDC(dc, saved);
             return;
         }
@@ -1348,7 +1523,7 @@ impl Ui {
         let fonts = self.fonts.borrow();
         let base = match id {
             SEND => FIELD,
-            SCREEN | MUTE => DOCK,
+            SCREEN | MUTE | VOICE => DOCK,
             _ => PANEL,
         };
         panel(dc, r, base, 0);
@@ -1401,7 +1576,11 @@ impl Ui {
             dc,
             fonts.strong,
             fg,
-            if id == SEND { "" } else { label },
+            if matches!(id, SEND | VOICE) {
+                ""
+            } else {
+                label
+            },
             rect(x + extra, 0, r.right - x - extra - 3, r.bottom),
             LINE_TEXT,
         );
@@ -1421,27 +1600,11 @@ impl Ui {
         let (width, height) = self.size();
         let fonts = self.fonts.borrow();
         let mut state = self.state.borrow_mut();
-        panel(dc, rect(0, 0, width + 1, TITLE + 1), DEEP, 0);
-        DrawIconEx(
-            dc,
-            8,
-            (TITLE - 20) / 2,
-            LoadIconW(GetModuleHandleW(null()), 1 as _),
-            20,
-            20,
-            0,
-            null_mut(),
-            DI_NORMAL,
-        );
-        draw(
-            dc,
-            fonts.small,
-            MUTED,
-            "Tosba",
-            rect(34, 0, 74, TITLE),
-            LINE_TEXT,
-        );
-        SetViewportOrgEx(dc, 0, scaled(TITLE, self.dpi.get()), null_mut());
+        let inset = self.chrome.get().inset();
+        if inset > 0 {
+            panel(dc, rect(0, 0, width + 1, inset + 1), BG, 0);
+            SetViewportOrgEx(dc, 0, scaled(inset, self.dpi.get()), null_mut());
+        }
         panel(dc, rect(0, 0, width + 1, height + 1), BG, 0);
         if let Some(dialog) = self.space_dialog.get() {
             self.paint_dialog(dc, &fonts, &state, width, height, dialog);
@@ -1464,7 +1627,15 @@ impl Ui {
     }
 }
 
-fn frame_hit(x: i32, y: i32, width: i32, height: i32, dpi: i32, maximized: bool) -> u32 {
+fn frame_hit(
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+    dpi: i32,
+    maximized: bool,
+    mode: Chrome,
+) -> u32 {
     let edge = scaled(5, dpi);
     if !maximized {
         match (x < edge, x >= width - edge, y < edge, y >= height - edge) {
@@ -1479,7 +1650,7 @@ fn frame_hit(x: i32, y: i32, width: i32, height: i32, dpi: i32, maximized: bool)
             _ => {}
         }
     }
-    if y < scaled(TITLE, dpi) && x < width - 3 * scaled(CAPTION_WIDTH, dpi) {
+    if mode.drag(x * 96 / dpi, y * 96 / dpi, (width * 96 + dpi / 2) / dpi) {
         HTCAPTION
     } else {
         HTCLIENT
@@ -1493,13 +1664,28 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
     }
     // The Box in run() outlives this association. All callbacks run on the UI thread.
     let ui = &*ui;
+    if matches!(msg, WM_LBUTTONDOWN | WM_MOUSEWHEEL) {
+        ui.hide_reader();
+    }
     if ui.tray_event(msg, wp, lp) {
         return 0;
     }
     if ui.picker_event(msg, wp, lp) {
         return 0;
     }
-    if ui.space_event(msg, lp) {
+    if ui.panel_event(msg, lp) {
+        return 0;
+    }
+    if ui.space_event(msg, wp, lp) {
+        return 0;
+    }
+    if ui.social_event(msg, wp, lp) {
+        return 0;
+    }
+    if ui.post_event(msg, lp) {
+        return 0;
+    }
+    if ui.welcome_event(msg, lp) {
         return 0;
     }
     if ui.preference_event(msg, wp, lp) {
@@ -1535,11 +1721,15 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                 bounds.bottom,
                 ui.dpi.get(),
                 IsZoomed(hwnd) != 0,
+                ui.chrome.get(),
             ) as LRESULT;
         }
         WM_PAINT => ui.paint(),
         WM_ERASEBKGND => return 1,
-        WM_SIZE if wp != SIZE_MINIMIZED as usize && !ui.child(WIN_CLOSE).is_null() => ui.layout(),
+        WM_SIZE if wp != SIZE_MINIMIZED as usize && !ui.child(WIN_CLOSE).is_null() => {
+            ui.layout();
+            ui.frame_corners();
+        }
         WM_GETMINMAXINFO => {
             let limits = &mut *(lp as *mut MINMAXINFO);
             limits.ptMinTrackSize = POINT {
@@ -1565,12 +1755,10 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             );
             ui.layout();
         }
-        WM_CTLCOLOREDIT => {
-            let dc = wp as HDC;
-            SetBkColor(dc, FIELD);
-            SetTextColor(dc, TEXT);
-            SetDCBrushColor(dc, FIELD);
-            return GetStockObject(DC_BRUSH) as isize;
+        WM_CTLCOLOREDIT | WM_CTLCOLORSTATIC
+            if textbox::FIELDS.contains(&GetDlgCtrlID(lp as HWND)) =>
+        {
+            return textbox::color(wp as HDC, GetDlgCtrlID(lp as HWND));
         }
         WM_DRAWITEM if lp != 0 && wp != 0 => {
             ui.button(&*(lp as *const DRAWITEMSTRUCT));
@@ -1579,16 +1767,24 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         WM_COMMAND => {
             let id = (wp & 0xffff) as i32;
             let event = (wp >> 16) as u32;
-            if event == BN_CLICKED && (WIN_MIN..=WIN_CLOSE).contains(&id) {
+            if id == READER && event == EN_KILLFOCUS {
+                ui.hide_reader();
+            } else if id == CHAT && event == EN_CHANGE {
+                ui.suggest();
+            } else if event == BN_CLICKED && (WIN_MIN..=WIN_CLOSE).contains(&id) {
                 let action = match id {
                     WIN_MIN => SC_MINIMIZE,
+                    WIN_CLOSE if settings::get().minimize_on_close => SC_MINIMIZE,
                     WIN_MAX if IsZoomed(hwnd) != 0 => SC_RESTORE,
                     WIN_MAX => SC_MAXIMIZE,
                     _ => SC_CLOSE,
                 };
                 PostMessageW(hwnd, WM_SYSCOMMAND, action as usize, 0);
             } else if event == BN_CLICKED
-                && matches!(id, JOIN | SWITCH_AUTH | SEND | VOICE | MUTE | SCREEN | GEAR)
+                && matches!(
+                    id,
+                    JOIN | SWITCH_AUTH | SEND | VOICE | MUTE | SCREEN | GEAR | EYE | EYE2 | CLIP
+                )
             {
                 ui.submit(id);
             } else if matches!(event, EN_SETFOCUS | EN_KILLFOCUS) {
@@ -1608,9 +1804,13 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             }
             ui.updates();
             let state = ui.state.borrow();
+            let cfg = settings::get();
+            ui.crew
+                .borrow_mut()
+                .update(hwnd, &state.members, state.me.as_deref(), &cfg);
             ui.overlay
                 .borrow_mut()
-                .update(&state.members, state.me.as_deref(), &settings::get());
+                .update(&state.members, state.me.as_deref(), &cfg);
         }
         WM_MOUSEWHEEL => ui.scroll((wp >> 16) as i16 as i32 * 58 / 120),
         WM_SETCURSOR => {
@@ -1623,6 +1823,9 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                     | MUTE
                     | SCREEN
                     | GEAR
+                    | EYE
+                    | EYE2
+                    | CLIP
                     | WIN_MIN
                     | WIN_MAX
                     | WIN_CLOSE
@@ -1630,7 +1833,11 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             let hot = if button { child } else { null_mut() };
             let old = ui.hover.replace(hot);
             if old != hot {
-                if hot == ui.child(SCREEN) || old == ui.child(SCREEN) {
+                if hot == ui.child(CLIP)
+                    || old == ui.child(CLIP)
+                    || hot == ui.child(SCREEN)
+                    || old == ui.child(SCREEN)
+                {
                     InvalidateRect(hwnd, null(), 0);
                 }
                 if !old.is_null() {
@@ -1661,6 +1868,9 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
 }
 
 unsafe fn dispatch(ui: &Ui, message: &MSG) -> bool {
+    if textbox::key(message) {
+        return true;
+    }
     if ui.picker_key(message) {
         return true;
     }
@@ -1686,6 +1896,14 @@ unsafe fn dispatch(ui: &Ui, message: &MSG) -> bool {
         return false;
     }
     let id = GetDlgCtrlID(message.hwnd);
+    if id == READER && message.wParam as u16 == VK_ESCAPE {
+        ui.hide_reader();
+        SetFocus(ui.child(CHAT));
+        return true;
+    }
+    if id == CHAT && ui.mention_key(message.wParam as u16) {
+        return true;
+    }
     match message.wParam as u16 {
         VK_RETURN => match id {
             NAME => {
@@ -1696,7 +1914,7 @@ unsafe fn dispatch(ui: &Ui, message: &MSG) -> bool {
             }
             PASSWORD | CONFIRM if (message.lParam & (1 << 30)) == 0 => ui.submit(JOIN),
             CHAT => ui.submit(SEND),
-            JOIN | SWITCH_AUTH | SEND | VOICE | MUTE | SCREEN | GEAR
+            JOIN | SWITCH_AUTH | SEND | VOICE | MUTE | SCREEN | GEAR | EYE | EYE2 | CLIP
                 if (message.lParam & (1 << 30)) == 0 =>
             {
                 ui.submit(id)
@@ -1727,7 +1945,7 @@ pub fn run(bridge: Bridge) -> Result<()> {
             lpfnWndProc: Some(window_proc),
             hInstance: instance,
             hCursor: LoadCursorW(null_mut(), IDC_ARROW),
-            lpszClassName: w!("Tosba.MainWindow"),
+            lpszClassName: instance::CLASS,
             ..Default::default()
         };
         ensure!(RegisterClassW(&class) != 0, "Tosba penceresi kaydedilemedi");
@@ -1759,8 +1977,15 @@ pub fn run(bridge: Bridge) -> Result<()> {
             size_of::<i32>() as u32,
         );
         let dpi = GetDpiForWindow(hwnd).max(96) as i32;
+        let rounded: i32 = 2;
+        let region_fallback =
+            DwmSetWindowAttribute(hwnd, 33, (&rounded as *const i32).cast(), 4) < 0;
         let ui = Box::new(Ui {
+            chrome: Cell::new(Chrome::Login),
+            region_fallback,
+            divider: Cell::new(None),
             picker: RefCell::default(),
+            crew: RefCell::default(),
             overlay: RefCell::new(overlay::Overlay::new()),
             space_dialog: Cell::new(None),
             rail_hover: Cell::new(-1),
@@ -1787,6 +2012,7 @@ pub fn run(bridge: Bridge) -> Result<()> {
                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
             );
             ui.create_controls()?;
+            ui.frame_corners();
             #[cfg(test)]
             if std::env::var_os("SES_RENDER_PREFS").is_some() {
                 ui.check_prefs()?;
@@ -1829,17 +2055,24 @@ fn caption_and_resize_targets() {
     for dpi in [96, 120, 144, 192] {
         let w = scaled(1000, dpi);
         let h = scaled(700, dpi);
-        let title = scaled(TITLE, dpi);
-        let buttons = w - 3 * scaled(CAPTION_WIDTH, dpi);
-        assert_eq!(frame_hit(0, 0, w, h, dpi, false), HTTOPLEFT);
-        assert_eq!(frame_hit(w - 1, h - 1, w, h, dpi, false), HTBOTTOMRIGHT);
-        assert_eq!(
-            frame_hit(buttons - 1, title / 2, w, h, dpi, false),
-            HTCAPTION
-        );
-        assert_eq!(frame_hit(buttons, title / 2, w, h, dpi, false), HTCLIENT);
-        assert_eq!(frame_hit(w / 2, title, w, h, dpi, false), HTCLIENT);
-        assert_eq!(frame_hit(0, 0, w, h, dpi, true), HTCAPTION);
+        let mode = Chrome::Room {
+            side: SIDE,
+            dm: false,
+        };
+        let hit = |x, y, max| frame_hit(x, y, w, h, dpi, max, mode);
+        assert_eq!(hit(0, 0, false), HTTOPLEFT);
+        assert_eq!(hit(w - 1, h - 1, false), HTBOTTOMRIGHT);
+        let y = scaled(25, dpi);
+        assert_eq!(hit(w / 2, y, false), HTCAPTION);
+        assert_eq!(hit(w / 2, y, true), HTCAPTION);
+        for x in [30, SIDE - 22, SIDE, people_left(1000) + 18, 1000 - 28] {
+            assert_eq!(hit(scaled(x, dpi), y, false), HTCLIENT);
+        }
+        assert_eq!(hit(w / 2, scaled(HEADER, dpi), false), HTCLIENT);
+        assert_eq!(mode.inset(), 0);
+        assert!(mode.bounds(800, WIN_MIN).left > people_left(800) + 36);
+        assert!(mode.bounds(800, WIN_CLOSE).bottom < HEADER);
+        assert!(!Chrome::Modal.drag(400, MODAL_INSET, 800));
     }
 }
 

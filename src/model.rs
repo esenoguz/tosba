@@ -1,10 +1,42 @@
+use crate::wire::{Post, Role};
 use std::sync::mpsc::{Receiver, Sender};
 
 pub enum Action {
+    Admin,
+    RenameSpace(String),
+    SetRole {
+        name: String,
+        role: Role,
+    },
+    Delete(i64),
+    Upload {
+        path: std::path::PathBuf,
+        peer: Option<String>,
+        space: i64,
+        channel: i64,
+    },
+    Download {
+        id: i64,
+        size: u64,
+        path: std::path::PathBuf,
+    },
     CreateSpace(String),
-    JoinSpace(String),
+    AddMember(String),
+    CreateChannel {
+        name: String,
+        voice: bool,
+    },
+    OpenText(i64),
+    VoiceChannel(i64),
+    Inbox,
+    OpenDm(String),
+    Direct {
+        to: String,
+        text: String,
+    },
     SwitchSpace(i64),
     Photo(String),
+    Skin(u8),
     Reconnect(String),
     Login {
         name: String,
@@ -33,26 +65,66 @@ pub enum VoicePath {
 pub struct Member {
     pub path: Option<VoicePath>,
     pub name: String,
+    pub skin: Option<u8>,
+    pub voice_since: u64,
     pub voice: bool,
+    pub voice_channel: i64,
     pub muted: bool,
     pub sharing: bool,
     pub speaking: bool,
 }
 
 pub enum Event {
+    Whisper {
+        from: String,
+        to: String,
+        at: u64,
+    },
+    Admin {
+        space: i64,
+        members: Vec<(String, Role)>,
+    },
+    Role {
+        space: i64,
+        role: Role,
+    },
+    Deleted(i64),
+    Mention(i64),
+    TextReady(i64),
+    Membership(Vec<crate::wire::Space>),
+    Channels {
+        items: Vec<crate::wire::Channel>,
+        active: i64,
+    },
+    Inbox(Vec<String>),
+    DmHistory {
+        peer: String,
+        items: Vec<Post>,
+    },
+    Direct {
+        peer: String,
+        post: Post,
+    },
+    Expression {
+        name: String,
+        at: u64,
+        level: u8,
+    },
+    Clock(u64, std::time::Instant),
     Spaces {
         active: i64,
         items: Vec<crate::wire::Space>,
     },
     Photos(Vec<(String, String)>),
-    Connected(String),
+    Connected {
+        name: String,
+        created: bool,
+    },
     Disconnected(String),
     Status(String),
     Members(Vec<Member>),
-    Message {
-        name: String,
-        text: String,
-    },
+    Message(Post),
+    Past(Post),
     Watching(bool),
 }
 

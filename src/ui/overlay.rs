@@ -359,7 +359,10 @@ mod tests {
                 Member {
                     path: None,
                     name: "A".into(),
+                    skin: Some(1),
+                    voice_since: 0,
                     voice: true,
+                    voice_channel: 0,
                     muted: false,
                     sharing: false,
                     speaking: true,
@@ -367,7 +370,10 @@ mod tests {
                 Member {
                     path: None,
                     name: "B".into(),
+                    skin: None,
+                    voice_since: 0,
                     voice: true,
+                    voice_channel: 0,
                     muted: true,
                     sharing: false,
                     speaking: false,

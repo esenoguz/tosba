@@ -24,6 +24,11 @@ type Auth = Arc<RwLock<HashMap<String, String>>>;
 type Shared = Arc<Mutex<Room>>;
 const PUBLIC: i64 = 1;
 const MAX_SPACES: usize = 8;
+// One monotonic timeline for all rooms. The first minute is reserved for zero/legacy state.
+fn crew_ms() -> u64 {
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    60_000 + START.get_or_init(Instant::now).elapsed().as_millis() as u64
+}
 
 struct Media {
     from: u8,
@@ -32,10 +37,24 @@ struct Media {
     packet: Message,
 }
 
+#[path = "server/channels.rs"]
+mod channels;
+#[path = "server/files.rs"]
+mod files;
+#[path = "server/messages.rs"]
+mod messages;
+#[path = "server/permissions.rs"]
+mod permissions;
+
 struct Link {
+    role: Role,
     user: User,
     space: i64,
+    text_channel: i64,
     opted_in: bool,
+    crew: bool,
+    shared_crew: bool,
+    last_expression: u64,
     photo: String,
     control: mpsc::Sender<Message>,
     audio: mpsc::Sender<Media>,
@@ -45,49 +64,84 @@ struct Link {
 struct Room {
     db: Connection,
     members: HashMap<u8, Link>,
-    history_start: i64,
     auth: Auth,
 }
 
 impl Room {
-    fn broadcast(&self, space: i64, event: Reply) {
-        let packet = json(&event);
-        for link in self.members.values().filter(|l| l.space == space) {
-            let _ = link.control.try_send(packet.clone());
-        }
-    }
-
     fn roster(&mut self, space: i64) {
-        if !self
+        let sharing: Vec<_> = self
             .members
             .values()
-            .any(|l| l.space == space && l.user.sharing)
-        {
-            for link in self.members.values_mut().filter(|l| l.space == space) {
+            .filter(|l| l.space == space && l.user.sharing)
+            .map(Link::lobby)
+            .collect();
+        for link in self.members.values_mut().filter(|l| l.space == space) {
+            if !sharing.contains(&link.lobby()) {
                 link.user.watching = false;
             }
         }
-        self.broadcast(space, self.users(space));
+        for link in self.members.values().filter(|l| l.space == space) {
+            let _ = link.control.try_send(json(&self.users(link)));
+        }
     }
 
-    fn users(&self, space: i64) -> Reply {
+    fn users(&self, viewer: &Link) -> Reply {
         let mut users: Vec<_> = self
             .members
             .values()
-            .filter(|l| l.space == space)
-            .map(|l| l.user.clone())
+            .filter(|l| l.space == viewer.space)
+            .map(|link| {
+                let mut user = link.user.clone();
+                user.voice = viewer.user.voice
+                    && user.voice
+                    && viewer.user.voice_channel == user.voice_channel;
+                if !user.voice {
+                    user.voice_since = 0;
+                }
+                if viewer.lobby() != link.lobby() {
+                    user.sharing = false;
+                    user.watching = false;
+                }
+                user
+            })
             .collect();
         users.sort_by_key(|u| u.id);
         Reply::Users(users)
     }
 
     fn handle(&mut self, id: u8, req: Request) -> Result<()> {
+        // Ephemeral animation events bypass the roster and persistent room state.
+        match req {
+            Request::CrewHello | Request::SharedCrew => {
+                if let Some(link) = self.members.get_mut(&id) {
+                    link.crew = true;
+                    link.shared_crew |= matches!(req, Request::SharedCrew);
+                }
+                return Ok(());
+            }
+            Request::Expression(level) => {
+                self.expression(id, level, crew_ms());
+                return Ok(());
+            }
+            _ => {}
+        }
         let Some(link) = self.members.get(&id) else {
             return Ok(());
         };
         let user = link.user.clone();
         let space = link.space;
         match req {
+            Request::Admin => return self.admin(id),
+            Request::RenameSpace(name) => return self.rename_space(id, &name),
+            Request::SetRole { name, role } => return self.set_role(id, &name, role),
+            Request::Delete(message) => return self.delete_message(id, message),
+            Request::Upload { .. }
+            | Request::Part { .. }
+            | Request::Cancel(_)
+            | Request::Download { .. } => return self.file(id, req),
+            Request::Share(true) if link.role == Role::ReadOnly => {
+                return link.notice("Bu sunucuda yayın yapamazsın.");
+            }
             Request::CheckUpdate => {
                 if let Ok(manifest) = std::fs::read_to_string("/var/lib/ses-updates/latest.json") {
                     if manifest.len() < 4096 {
@@ -95,36 +149,50 @@ impl Room {
                     }
                 }
             }
-            Request::Spaces
-            | Request::CreateSpace(_)
-            | Request::JoinSpace(_)
-            | Request::SwitchSpace(_) => {
+            Request::Spaces | Request::CreateSpace(_) | Request::SwitchSpace(_) => {
                 return self.change_space(id, req);
             }
+            Request::AddMember(name) => return self.add_member(id, &name),
+            Request::Inbox => return self.inbox(id),
+            Request::OpenDm(peer) => return self.open_dm(id, &peer),
+            Request::Direct { to, text } => return self.send_text(id, Some(&to), &text),
+            Request::CreateChannel { name, voice } => return self.create_channel(id, &name, voice),
+            Request::OpenText(channel) => return self.open_text(id, channel),
+            Request::Voice(on) => return self.join_voice(id, if on { 0 } else { -1 }),
+            Request::VoiceChannel(channel) => {
+                return self.join_voice(id, if channel < 0 { -2 } else { channel });
+            }
             Request::Photo(photo) => return self.set_photo(id, photo),
-            Request::Chat(text) => {
-                let text = text.trim();
-                if text.is_empty() || text.chars().count() > 1000 || text.contains('\0') {
+            Request::Skin(skin) => {
+                if skin > 9 {
+                    link.control
+                        .try_send(json(&Reply::Notice("Geçersiz karakter seçimi.".into())))?;
                     return Ok(());
                 }
-                if space == PUBLIC {
-                    self.db.execute(
-                        "INSERT INTO chat (name, body) VALUES (?1, ?2)",
-                        (&user.name, text),
-                    )?;
-                } else {
-                    self.db.execute(
-                        "INSERT INTO space_chat(space_id,name,body) VALUES (?1,?2,?3)",
-                        (space, &user.name, text),
-                    )?;
+                if user.skin == Some(skin) {
+                    return Ok(());
                 }
-                self.broadcast(space, Reply::Chat(user.name, text.to_owned()));
-                return Ok(());
+                if self
+                    .db
+                    .execute(
+                        "INSERT INTO account_skins(name_key,skin) VALUES (?1,?2)
+                     ON CONFLICT(name_key) DO UPDATE SET skin=excluded.skin",
+                        (user.name.to_lowercase(), skin),
+                    )
+                    .is_err()
+                {
+                    link.control.try_send(json(&Reply::Notice(
+                        "Karakter seçimi kaydedilemedi.".into(),
+                    )))?;
+                    return Ok(());
+                }
+                self.members.get_mut(&id).unwrap().user.skin = Some(skin);
             }
+            Request::Chat(text) => return self.send_text(id, None, &text),
             Request::Signal(destination, session, value) => {
                 if destination != id && value.len() <= 65536 {
                     if let Some(remote) = self.members.get(&destination) {
-                        if remote.space == space && remote.user.session == session {
+                        if remote.user.session == session && link.can_signal(remote) {
                             let _ = remote.control.try_send(json(&Reply::Signal(
                                 id,
                                 user.session,
@@ -139,7 +207,7 @@ impl Room {
                 if self
                     .members
                     .values()
-                    .any(|l| l.space == space && l.user.sharing) =>
+                    .any(|l| l.shares_lobby(link) && l.user.sharing) =>
             {
                 let _ = link
                     .control
@@ -150,11 +218,10 @@ impl Room {
                     || !self
                         .members
                         .values()
-                        .any(|l| l.space == space && l.user.sharing) => {}
+                        .any(|l| l.shares_lobby(link) && l.user.sharing) => {}
             _ => {
                 let u = &mut self.members.get_mut(&id).unwrap().user;
                 match req {
-                    Request::Voice(b) => u.voice = b,
                     Request::Mute(b) => u.muted = b,
                     Request::Watch(b) => u.watching = b,
                     Request::Share(b) => {
@@ -169,6 +236,38 @@ impl Room {
         Ok(())
     }
 
+    fn expression(&mut self, id: u8, level: u8, at: u64) {
+        let Some(sender) = self.members.get_mut(&id) else {
+            return;
+        };
+        if sender.role == Role::ReadOnly
+            || !sender.crew
+            || !sender.user.voice
+            || sender.user.muted
+            || !(1..=3).contains(&level)
+            || at.saturating_sub(sender.last_expression) < 140
+        {
+            return;
+        }
+        sender.last_expression = at;
+        let space = sender.space;
+        let channel = sender.user.voice_channel;
+        let packet = json(&Reply::Expression {
+            name: sender.user.name.clone(),
+            at,
+            level,
+        });
+        for receiver in self.members.values() {
+            if receiver.crew
+                && receiver.space == space
+                && receiver.user.voice
+                && receiver.user.voice_channel == channel
+            {
+                let _ = receiver.control.try_send(packet.clone());
+            }
+        }
+    }
+
     fn forward(&self, id: u8, buf: &[u8]) {
         let Some((kind, mask, seq, body)) = unpack(buf) else {
             return;
@@ -176,6 +275,9 @@ impl Room {
         let Some(sender) = self.members.get(&id) else {
             return;
         };
+        if sender.role == Role::ReadOnly {
+            return;
+        }
         let source = &sender.user;
         if (kind == VOICE && (!source.voice || source.muted)) || (kind == SCREEN && !source.sharing)
         {
@@ -183,7 +285,7 @@ impl Room {
         }
         let msg = Message::binary(media(kind, id.into(), seq, body));
         for (&other, link) in &self.members {
-            if other == id || link.space != sender.space || mask & (1 << other) == 0 {
+            if other == id || !link.shares_lobby(sender) || mask & (1 << other) == 0 {
                 continue;
             }
             let packet = Media {
@@ -206,33 +308,24 @@ impl Room {
         let (Some(src), Some(dest)) = (self.members.get(&msg.from), self.members.get(&id)) else {
             return false;
         };
-        src.space == dest.space && src.user.session == msg.source && dest.user.session == msg.target
+        let Message::Binary(data) = &msg.packet else {
+            return false;
+        };
+        src.shares_lobby(dest)
+            && src.user.session == msg.source
+            && dest.user.session == msg.target
+            && match data.first().copied() {
+                Some(VOICE) => src.user.voice && !src.user.muted && dest.user.voice,
+                Some(SCREEN) => src.user.sharing && dest.user.watching,
+                _ => false,
+            }
     }
 }
 
 impl Room {
-    fn history(&self, space: i64, control: &mpsc::Sender<Message>) -> Result<()> {
-        let (query, parameter) = if space == PUBLIC {
-            (
-                "SELECT name,body FROM (SELECT rowid,name,body FROM chat WHERE rowid>?1 ORDER BY rowid DESC LIMIT 100) ORDER BY rowid",
-                self.history_start,
-            )
-        } else {
-            (
-                "SELECT name,body FROM (SELECT rowid,name,body FROM space_chat WHERE space_id=?1 ORDER BY rowid DESC LIMIT 100) ORDER BY rowid",
-                space,
-            )
-        };
-        let mut stmt = self.db.prepare_cached(query)?;
-        for item in stmt.query_map([parameter], |row| Ok(Reply::Chat(row.get(0)?, row.get(1)?)))? {
-            control.try_send(json(&item?))?;
-        }
-        Ok(())
-    }
-
     fn spaces(&self, key: &str) -> Result<Vec<Space>> {
         let mut stmt = self.db.prepare_cached(
-            "SELECT id,name,invite FROM spaces
+            "SELECT id,name FROM spaces
              WHERE id=1 OR id IN (SELECT space_id FROM space_members WHERE name_key=?1)
              ORDER BY id",
         )?;
@@ -240,7 +333,6 @@ impl Room {
             Ok(Space {
                 id: row.get(0)?,
                 name: row.get(1)?,
-                invite: row.get(2)?,
             })
         })?;
         Ok(items.collect::<rusqlite::Result<Vec<_>>>()?)
@@ -258,45 +350,18 @@ impl Room {
                     items.len() < MAX_SPACES,
                     "En fazla 8 sunucuya katılabilirsin."
                 );
-                let invite = format!("{:024x}", rand::random::<u128>() >> 32);
                 let tx = self.db.transaction()?;
-                tx.execute(
-                    "INSERT INTO spaces(name,invite) VALUES (?1,?2)",
-                    (name, invite),
-                )?;
+                tx.execute("INSERT INTO spaces(name) VALUES (?1)", [name])?;
                 let id = tx.last_insert_rowid();
                 tx.execute(
                     "INSERT INTO space_members(space_id,name_key) VALUES (?1,?2)",
                     (id, key),
                 )?;
+                tx.execute(
+                    "INSERT INTO space_roles(space_id,name_key,role) VALUES (?1,?2,'owner')",
+                    (id, key),
+                )?;
                 tx.commit()?;
-                id
-            }
-            Request::JoinSpace(code) => {
-                let code = code.trim();
-                ensure!(
-                    code.len() == 24 && code.bytes().all(|c| c.is_ascii_hexdigit()),
-                    "Geçersiz sunucu kodu."
-                );
-                let id = self
-                    .db
-                    .query_row(
-                        "SELECT id FROM spaces WHERE invite=?1 AND id<>1",
-                        [code.to_ascii_lowercase()],
-                        |row| row.get::<_, i64>(0),
-                    )
-                    .optional()?
-                    .ok_or_else(|| anyhow::anyhow!("Geçersiz sunucu kodu."))?;
-                if !items.iter().any(|s| s.id == id) {
-                    ensure!(
-                        items.len() < MAX_SPACES,
-                        "En fazla 8 sunucuya katılabilirsin."
-                    );
-                    self.db.execute(
-                        "INSERT INTO space_members(space_id,name_key) VALUES (?1,?2)",
-                        (id, key),
-                    )?;
-                }
                 id
             }
             Request::SwitchSpace(id) => {
@@ -342,20 +407,38 @@ impl Room {
         // Queued control messages for the old space precede the barrier.
         // Fail closed if the client cannot receive this acknowledgement.
         control.try_send(json(&Reply::Spaces { active, items }))?;
+        let role = self.role_for(active, &key)?;
+        if active != old {
+            self.cancel_channel_upload(id)?;
+        }
         let link = self.members.get_mut(&id).unwrap();
+        link.role = role;
         link.opted_in = true;
         if active != old {
             link.space = active;
+            link.text_channel = 0;
+            link.user.voice_channel = -1;
             link.user.session = rand::random();
             link.user.voice = false;
+            link.user.voice_since = 0;
             link.user.sharing = false;
             link.user.watching = false;
             self.roster(old);
-            self.history(active, &control)?;
+            self.send_channels(id)?;
+            control.try_send(json(&Reply::Role {
+                space: active,
+                role,
+            }))?;
+            self.history(active, 0, &control)?;
             self.roster(active);
             self.announce_photo(id, false);
         } else {
-            control.try_send(json(&self.users(active)))?;
+            self.send_channels(id)?;
+            control.try_send(json(&Reply::Role {
+                space: active,
+                role,
+            }))?;
+            control.try_send(json(&self.users(&self.members[&id])))?;
         }
         if initial || active != old {
             self.photos(id)?;
@@ -381,17 +464,10 @@ impl Room {
 
     fn photos(&self, id: u8) -> Result<()> {
         let link = &self.members[&id];
-        let (query, param) = if link.space == PUBLIC {
-            (
-                "SELECT DISTINCT name FROM (SELECT name FROM chat WHERE rowid>?1 ORDER BY rowid DESC LIMIT 100)",
-                self.history_start,
-            )
-        } else {
-            (
-                "SELECT DISTINCT name FROM (SELECT name FROM space_chat WHERE space_id=?1 ORDER BY rowid DESC LIMIT 100)",
-                link.space,
-            )
-        };
+        let query="SELECT DISTINCT name FROM (
+            SELECT coalesce(a.name,m.author) AS name FROM messages m LEFT JOIN accounts a ON a.name_key=m.sender
+            WHERE m.space_id=?1 AND m.channel_id IS nullif(?2,0) AND m.received=m.file_size
+            ORDER BY m.id DESC LIMIT 100)";
         let mut names: std::collections::HashSet<_> = self
             .members
             .values()
@@ -399,7 +475,7 @@ impl Room {
             .map(|l| l.user.name.clone())
             .collect();
         let mut stmt = self.db.prepare_cached(query)?;
-        for name in stmt.query_map([param], |r| r.get::<_, String>(0))? {
+        for name in stmt.query_map((link.space, link.text_channel), |r| r.get::<_, String>(0))? {
             names.insert(name?);
         }
         let mut photo = self.db.prepare_cached(
@@ -465,6 +541,78 @@ impl Room {
     }
 }
 
+#[test]
+fn crew_expressions_are_ephemeral_scoped_and_rate_limited() -> Result<()> {
+    let mut room = Room {
+        db: Connection::open_in_memory()?,
+        members: HashMap::new(),
+        auth: Default::default(),
+    };
+    let mut inboxes = Vec::new();
+    for id in 0u8..5 {
+        let (control, inbox) = mpsc::channel(12);
+        inboxes.push(inbox);
+        room.members.insert(
+            id,
+            Link {
+                role: Role::Member,
+                user: User {
+                    id,
+                    session: 42,
+                    name: format!("user{id}"),
+                    skin: None,
+                    voice: id != 3,
+                    voice_channel: if id == 3 { -1 } else { 0 },
+                    voice_since: 0,
+                    muted: false,
+                    sharing: false,
+                    watching: false,
+                },
+                text_channel: 0,
+                space: if id == 4 { 2 } else { PUBLIC },
+                opted_in: true,
+                crew: false,
+                shared_crew: false,
+                last_expression: 0,
+                photo: String::new(),
+                control,
+                audio: mpsc::channel(1).0,
+                video: mpsc::channel(1).0,
+            },
+        );
+        if id != 2 {
+            room.handle(id, Request::CrewHello)?;
+        }
+    }
+    room.handle(0, Request::Expression(0))?;
+    room.handle(0, Request::Expression(4))?;
+    room.handle(2, Request::Expression(1))?; // Client without CrewHello.
+    room.handle(3, Request::Expression(1))?; // Outside voice.
+    room.members.get_mut(&0).unwrap().user.muted = true;
+    room.handle(0, Request::Expression(1))?;
+    room.members.get_mut(&0).unwrap().user.muted = false;
+    assert!(inboxes.iter().all(|inbox| inbox.is_empty()));
+    room.handle(0, Request::Expression(1))?;
+    let start = room.members[&0].last_expression;
+    assert!(start >= 60_000);
+    room.expression(0, 2, start + 139);
+    room.handle(0, Request::CrewHello)?;
+    room.expression(0, 2, start + 139);
+    room.expression(0, 3, start + 140);
+    for inbox in &mut inboxes[..2] {
+        for (time, expected) in [(start, 1), (start + 140, 3)] {
+            let packet = inbox.try_recv()?;
+            let Reply::Expression { name, at, level } = serde_json::from_str(packet.to_text()?)?
+            else {
+                panic!("Unexpected roster or other event")
+            };
+            assert_eq!((name.as_str(), at, level), ("user0", time, expected));
+        }
+    }
+    assert!(inboxes.iter().all(|inbox| inbox.is_empty()));
+    Ok(())
+}
+
 struct Session {
     id: u8,
     room: Shared,
@@ -475,6 +623,10 @@ impl Drop for Session {
         let mut room = self.room.lock().unwrap();
         room.auth.write().unwrap().remove(&self.username);
         if let Some(old) = room.members.remove(&self.id) {
+            let _ = room.db.execute(
+                "DELETE FROM messages WHERE sender=?1 AND received<file_size",
+                [old.user.name.to_lowercase()],
+            );
             room.roster(old.space);
         }
     }
@@ -578,7 +730,18 @@ fn join(
             .map_err(|_| anyhow::anyhow!(DB))?;
         ensure!(n == 1, TAKEN);
     }
+    permissions::ensure_public_owner(&room.db)?;
+    let role = room.role_for(PUBLIC, &next)?;
     let name = display;
+    let skin = room
+        .db
+        .query_row(
+            "SELECT skin FROM account_skins WHERE name_key=?1",
+            [&next],
+            |r| r.get::<_, u8>(0),
+        )
+        .optional()
+        .map_err(|_| anyhow::anyhow!(DB))?;
     let username = format!("{:032x}", rand::random::<u128>());
     let pass = format!("{:032x}", rand::random::<u128>());
     control.try_send(json(&Reply::Welcome {
@@ -587,7 +750,11 @@ fn join(
         turn_user: username.clone(),
         turn_pass: pass.clone(),
     }))?;
-    room.history(PUBLIC, &control)?;
+    control.try_send(json(&Reply::Role {
+        space: PUBLIC,
+        role,
+    }))?;
+    room.history(PUBLIC, 0, &control)?;
     let photo = room
         .db
         .query_row(
@@ -601,7 +768,10 @@ fn join(
         id,
         session: rand::random(),
         name: name.to_owned(),
+        skin,
         voice: false,
+        voice_channel: -1,
+        voice_since: 0,
         muted: false,
         sharing: false,
         watching: false,
@@ -610,9 +780,14 @@ fn join(
     room.members.insert(
         id,
         Link {
+            role,
             user,
             space: PUBLIC,
+            text_channel: 0,
             opted_in: false,
+            crew: false,
+            shared_crew: false,
+            last_expression: 0,
             photo,
             control,
             audio,
@@ -670,7 +845,7 @@ async fn serve(stream: TcpStream, tls: TlsAcceptor, shared: Shared) -> Result<()
             let msg = tokio::select! {
                 biased;
                 Some(c)=commands.recv()=>c,
-                _=ping.tick()=>Message::Ping(Default::default()),
+                _=ping.tick()=>Message::Ping(crew_ms().to_be_bytes().to_vec().into()),
                 Some(a)=packets.recv()=>if shared.lock().unwrap().current_media(session.id,&a){a.packet}else{continue},
                 Some(f)=frames.recv()=>if shared.lock().unwrap().current_media(session.id,&f){f.packet}else{continue},
             };
@@ -681,25 +856,44 @@ async fn serve(stream: TcpStream, tls: TlsAcceptor, shared: Shared) -> Result<()
     };
     let reader = async {
         let mut epoch = Instant::now();
-        let (mut requests, mut bytes) = (0, 0);
+        let (mut requests, mut bytes, mut uploads, mut downloads) = (0, 0, 0, 0);
         while let Some(msg) = timeout(Duration::from_secs(35), source.next()).await? {
             let msg = msg?;
             if epoch.elapsed() >= Duration::from_secs(1) {
                 epoch = Instant::now();
                 requests = 0;
                 bytes = 0;
+                uploads = 0;
+                downloads = 0;
             }
-            bytes += msg.len();
-            ensure!(bytes <= 3_000_000, "limit");
             match msg {
-                Message::Binary(buf) => shared.lock().unwrap().forward(session.id, &buf),
+                Message::Binary(buf) => {
+                    bytes += buf.len();
+                    ensure!(bytes <= 3_000_000, "limit");
+                    shared.lock().unwrap().forward(session.id, &buf);
+                }
                 Message::Text(s) => {
                     requests += 1;
-                    ensure!(requests <= 120 && s.len() <= 70000, "limit");
-                    shared
-                        .lock()
-                        .unwrap()
-                        .handle(session.id, serde_json::from_str(&s)?)?;
+                    ensure!(
+                        requests <= 160 && s.len() <= FILE_CHUNK.div_ceil(3) * 4 + 1024,
+                        "limit"
+                    );
+                    let req = serde_json::from_str::<Request>(&s)?;
+                    match &req {
+                        Request::Part { .. } => {
+                            uploads += 1;
+                            ensure!(uploads <= 48, "upload limit");
+                        }
+                        Request::Download { .. } => {
+                            downloads += 1;
+                            ensure!(downloads <= 48, "download limit");
+                        }
+                        _ => {
+                            bytes += s.len();
+                            ensure!(bytes <= 3_000_000 && s.len() <= 70000, "limit");
+                        }
+                    }
+                    shared.lock().unwrap().handle(session.id, req)?;
                 }
                 Message::Close(_) => break,
                 _ => {}
@@ -708,6 +902,101 @@ async fn serve(stream: TcpStream, tls: TlsAcceptor, shared: Shared) -> Result<()
         Ok::<(), anyhow::Error>(())
     };
     tokio::select! { r=writer=>r,r=reader=>r }
+}
+
+fn init_schema(db: &mut Connection) -> Result<()> {
+    db.execute(
+        "CREATE TABLE IF NOT EXISTS chat (name TEXT NOT NULL, body TEXT NOT NULL)",
+        [],
+    )?;
+    // Foreign keys must be disabled before starting a SQLite table rebuild.
+    // This is the only connection; no sessions can start until verification.
+    db.execute_batch("PRAGMA foreign_keys=OFF;")?;
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    if tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('spaces') WHERE name='invite')",
+        [],
+        |r| r.get::<_, bool>(0),
+    )? {
+        tx.execute_batch("CREATE TABLE spaces_next(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL);
+            INSERT INTO spaces_next(id,name) SELECT id,name FROM spaces;
+            UPDATE sqlite_sequence SET seq=max(seq,coalesce((SELECT seq FROM sqlite_sequence WHERE name='spaces'),0))
+                WHERE name='spaces_next';
+            DROP TABLE spaces;
+            ALTER TABLE spaces_next RENAME TO spaces;")?;
+    }
+    tx.execute_batch("
+        CREATE TABLE IF NOT EXISTS accounts (
+          name_key TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, password_hash TEXT NOT NULL,
+          created_at INTEGER NOT NULL DEFAULT (unixepoch())
+        );
+        CREATE TABLE IF NOT EXISTS ses_meta(key TEXT PRIMARY KEY, value INTEGER NOT NULL);
+        INSERT OR IGNORE INTO ses_meta(key,value) SELECT 'public_history_start',COALESCE(MAX(rowid),0) FROM chat;
+        CREATE TABLE IF NOT EXISTS spaces(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL
+        );
+        INSERT OR IGNORE INTO spaces(id,name) VALUES(1,'Tosba');
+        CREATE TABLE IF NOT EXISTS space_members(
+            name_key TEXT NOT NULL REFERENCES accounts(name_key) ON UPDATE CASCADE ON DELETE CASCADE,
+            space_id INTEGER NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
+            PRIMARY KEY(name_key,space_id)
+        );
+        CREATE TABLE IF NOT EXISTS account_photos(
+            name_key TEXT PRIMARY KEY NOT NULL REFERENCES accounts(name_key) ON UPDATE CASCADE ON DELETE CASCADE,
+            photo TEXT NOT NULL,
+            updated_at INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS account_skins(
+            name_key TEXT PRIMARY KEY NOT NULL REFERENCES accounts(name_key) ON UPDATE CASCADE ON DELETE CASCADE,
+            skin INTEGER NOT NULL CHECK(typeof(skin)='integer' AND skin BETWEEN 0 AND 9)
+        );
+        CREATE TABLE IF NOT EXISTS space_chat(
+            space_id INTEGER NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
+            name TEXT NOT NULL,
+            body TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS space_history ON space_chat(space_id);
+        CREATE TABLE IF NOT EXISTS channels(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            space_id INTEGER NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
+            name TEXT NOT NULL, voice INTEGER NOT NULL CHECK(voice IN (0,1)),
+            UNIQUE(space_id,voice,name)
+        );
+        CREATE TABLE IF NOT EXISTS channel_chat(
+            channel_id INTEGER NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+            name TEXT NOT NULL, body TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS channel_history ON channel_chat(channel_id);
+        CREATE TABLE IF NOT EXISTS direct_messages(
+            sender TEXT NOT NULL REFERENCES accounts(name_key) ON UPDATE CASCADE ON DELETE CASCADE,
+            recipient TEXT NOT NULL REFERENCES accounts(name_key) ON UPDATE CASCADE ON DELETE CASCADE,
+            body TEXT NOT NULL,
+            CHECK(sender<>recipient)
+        );
+        CREATE INDEX IF NOT EXISTS direct_history ON direct_messages(sender,recipient);
+        CREATE INDEX IF NOT EXISTS direct_recipient ON direct_messages(recipient,sender);")?;
+    ensure!(
+        tx.query_row("PRAGMA foreign_key_check", [], |_| Ok(()))
+            .optional()?
+            .is_none(),
+        "Veritabanı ilişkileri doğrulanamadı."
+    );
+    permissions::schema(&tx)?;
+    messages::schema(&tx)?;
+    ensure!(
+        tx.query_row("PRAGMA foreign_key_check", [], |_| Ok(()))
+            .optional()?
+            .is_none(),
+        "Mesaj ilişkileri doğrulanamadı."
+    );
+    tx.commit()?;
+    db.execute_batch("PRAGMA foreign_keys=ON;")?;
+    ensure!(
+        db.query_row("PRAGMA foreign_keys", [], |r| r.get::<_, bool>(0))?,
+        "Veritabanı ilişkileri etkinleştirilemedi."
+    );
+    Ok(())
 }
 
 pub async fn run() -> Result<()> {
@@ -720,53 +1009,24 @@ pub async fn run() -> Result<()> {
     let tls = TlsAcceptor::from(Arc::new(tls));
     let auth: Auth = Default::default();
     let _turn = crate::relay::start(auth.clone()).await?;
-    let db = Connection::open("/var/lib/ses/chat.sqlite")?;
-    db.execute(
-        "CREATE TABLE IF NOT EXISTS chat (name TEXT NOT NULL, body TEXT NOT NULL)",
-        [],
-    )?;
-    db.execute_batch("PRAGMA foreign_keys=ON;
-        BEGIN IMMEDIATE;
-        CREATE TABLE IF NOT EXISTS accounts (
-          name_key TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, password_hash TEXT NOT NULL,
-          created_at INTEGER NOT NULL DEFAULT (unixepoch())
-        );
-        CREATE TABLE IF NOT EXISTS ses_meta(key TEXT PRIMARY KEY, value INTEGER NOT NULL);
-        INSERT OR IGNORE INTO ses_meta(key,value) SELECT 'public_history_start',COALESCE(MAX(rowid),0) FROM chat;
-        CREATE TABLE IF NOT EXISTS spaces(
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            name TEXT NOT NULL,
-            invite TEXT NOT NULL UNIQUE
-        );
-        INSERT OR IGNORE INTO spaces(id,name,invite) VALUES(1,'Tosba','');
-        CREATE TABLE IF NOT EXISTS space_members(
-            name_key TEXT NOT NULL REFERENCES accounts(name_key) ON UPDATE CASCADE ON DELETE CASCADE,
-            space_id INTEGER NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
-            PRIMARY KEY(name_key,space_id)
-        );
-        CREATE TABLE IF NOT EXISTS account_photos(
-            name_key TEXT PRIMARY KEY NOT NULL REFERENCES accounts(name_key) ON UPDATE CASCADE ON DELETE CASCADE,
-            photo TEXT NOT NULL,
-            updated_at INTEGER NOT NULL
-        );
-        CREATE TABLE IF NOT EXISTS space_chat(
-            space_id INTEGER NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
-            name TEXT NOT NULL,
-            body TEXT NOT NULL
-        );
-        CREATE INDEX IF NOT EXISTS space_history ON space_chat(space_id);
-        COMMIT;")?;
-    let history_start = db.query_row(
-        "SELECT value FROM ses_meta WHERE key='public_history_start'",
-        [],
-        |row| row.get(0),
-    )?;
+    let mut db = Connection::open("/var/lib/ses/chat.sqlite")?;
+    init_schema(&mut db)?;
     let shared = Arc::new(Mutex::new(Room {
         db,
         members: HashMap::new(),
-        history_start,
         auth,
     }));
+    let cleanup = shared.clone();
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            let room = cleanup.lock().unwrap();
+            let _ = room.db.execute(
+                "DELETE FROM messages WHERE received<file_size AND changed_at<unixepoch()-120",
+                [],
+            );
+        }
+    });
     let listener = TcpListener::bind(("127.0.0.1", 8443)).await?;
     let slots = Arc::new(Semaphore::new(24));
     loop {

@@ -106,9 +106,9 @@ impl Thumb {
         let p = fit(r, size.cx, size.cy);
         let dest = RECT {
             left: scaled(p.left, dpi),
-            top: scaled(p.top + TITLE, dpi),
+            top: scaled(p.top + MODAL_INSET, dpi),
             right: scaled(p.right, dpi),
-            bottom: scaled(p.bottom + TITLE, dpi),
+            bottom: scaled(p.bottom + MODAL_INSET, dpi),
         };
         let props = DWM_THUMBNAIL_PROPERTIES {
             dwFlags: DWM_TNP_VISIBLE | DWM_TNP_RECTDESTINATION | DWM_TNP_OPACITY,
@@ -796,7 +796,7 @@ impl Ui {
         let (w, h) = self.size();
         let dpi = self.dpi.get();
         let x = lp as i16 as i32 * 96 / dpi;
-        let y = (lp >> 16) as i16 as i32 * 96 / dpi - TITLE;
+        let y = (lp >> 16) as i16 as i32 * 96 / dpi - MODAL_INSET;
         let l = Layout::new(w, h);
         let target = p.hit(&l, x, y);
         if msg == WM_MOUSEMOVE {
@@ -943,7 +943,7 @@ impl Ui {
             p.paint(null_mut(), dc, &self.fonts.borrow(), w, h, 96);
             GdiFlush();
             std::fs::write(
-                format!("target/ses-settings-{w}-7.raw"),
+                format!("target/ses-settings-{w}-picker.raw"),
                 std::slice::from_raw_parts(bits as *const u8, (w * h * 4) as usize),
             )?;
             SelectObject(dc, old);

@@ -1,0 +1,1111 @@
+//! Voice companions. Only the existing UI heartbeat drives these passive windows.
+use super::*;
+mod conversation;
+mod motion;
+use motion::Fx;
+use settings::Settings;
+use std::time::{Duration, Instant};
+
+const ART: &[u8; 10 * 5 * 64 * 64 * 4] = include_bytes!("../crew.bgra");
+const LIFE: Duration = Duration::from_secs(3);
+const EXIT: Duration = Duration::from_millis(540);
+const CLEAR: u32 = 0x010103;
+const W: i32 = 190;
+const H: i32 = 168;
+const SPRITE: i32 = 64;
+
+#[derive(Default)]
+pub(super) struct Crew {
+    actors: Vec<Actor>,
+    secret: Option<conversation::Whisper>,
+    pulses: std::collections::HashMap<String, conversation::Pulse>,
+    surface: Option<Surface>,
+    last: Option<Instant>,
+    bounds: Option<(MONITORINFO, Instant)>,
+    preview_until: Option<Instant>,
+    trial: Option<u8>,
+    clock: Option<(u64, Instant)>,
+    foreground: HWND,
+}
+struct Actor {
+    name: String,
+    local: bool,
+    skin: usize,
+    window: HWND,
+    seed: u32,
+    x: i32,
+    origin: i32,
+    returning: bool,
+    since: u64,
+    arrival: Instant,
+    departure: Option<Instant>,
+    bubble: Option<(String, Instant)>,
+    previous: Option<Paint>,
+}
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Paint {
+    fx: Fx,
+    level: u8,
+    phase: u8,
+    frame: usize,
+    left: bool,
+    talk: bool,
+    names: bool,
+    width: i32,
+    dy: i32,
+    opacity: u8,
+}
+impl Actor {
+    fn label(&self) -> &str {
+        if self.local { "" } else { &self.name }
+    }
+    fn new(name: &str, local: bool, used: &[Actor], now: Instant) -> Self {
+        let seed = name
+            .bytes()
+            .fold(2166136261u32, |a, b| (a ^ b as u32).wrapping_mul(16777619));
+        let skin = (0..10)
+            .map(|i| (seed as usize % 10 + i) % 10)
+            .find(|&i| !used.iter().any(|a| a.skin == i && a.departure.is_none()))
+            .unwrap_or(0);
+        Self {
+            name: name.to_owned(),
+            local,
+            skin,
+            seed,
+            window: null_mut(),
+            x: i32::MIN,
+            origin: i32::MIN,
+            returning: false,
+            since: 0,
+            arrival: now,
+            departure: None,
+            bubble: None,
+            previous: None,
+        }
+    }
+    fn pose(&self, now: Instant, talk: bool, names: bool, width: i32) -> Paint {
+        let (dy, opacity) = if let Some(start) = self.departure {
+            let t = (now.duration_since(start).as_secs_f32() / EXIT.as_secs_f32()).min(1.);
+            ((116. * t * t - 49. * t) as i32, (255. * (1. - t * t)) as u8)
+        } else {
+            let t = (now.duration_since(self.arrival).as_secs_f32() / 0.42).min(1.);
+            (
+                (64. * (1. - t).powi(3) - 8. * (t * std::f32::consts::PI).sin()) as i32,
+                255,
+            )
+        };
+        Paint {
+            frame: 0,
+            fx: Fx::None,
+            level: 0,
+            phase: 0,
+            left: false,
+            talk,
+            names,
+            width,
+            dy,
+            opacity,
+        }
+    }
+    unsafe fn create(&mut self) -> bool {
+        if self.window.is_null() {
+            self.window = CreateWindowExW(
+                WS_EX_LAYERED
+                    | WS_EX_TRANSPARENT
+                    | WS_EX_NOACTIVATE
+                    | WS_EX_TOOLWINDOW
+                    | WS_EX_TOPMOST,
+                w!("STATIC"),
+                w!("Tosba"),
+                WS_POPUP,
+                0,
+                0,
+                1,
+                1,
+                null_mut(),
+                null_mut(),
+                GetModuleHandleW(null()),
+                null(),
+            );
+            if self.window.is_null() {
+                return false;
+            }
+            // Desktop streaming tools need the default display affinity. Tosba sharing is handled in update().
+        }
+        true
+    }
+}
+impl Drop for Actor {
+    fn drop(&mut self) {
+        if !self.window.is_null() {
+            unsafe {
+                DestroyWindow(self.window);
+            }
+        }
+    }
+}
+
+// One reusable DIB for the entire room. Windows retains the last image of each window.
+struct Surface {
+    dc: HDC,
+    bmp: HBITMAP,
+    old: HGDIOBJ,
+    bits: *mut u32,
+    fonts: Fonts,
+}
+impl Surface {
+    unsafe fn new() -> Option<Self> {
+        let dc = CreateCompatibleDC(null_mut());
+        if dc.is_null() {
+            return None;
+        }
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: W,
+                biHeight: -H,
+                biPlanes: 1,
+                biBitCount: 32,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut bits = null_mut();
+        let bmp = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+        if bmp.is_null() {
+            DeleteDC(dc);
+            return None;
+        }
+        let old = SelectObject(dc, bmp);
+        canvas(dc, 96);
+        Some(Self {
+            dc,
+            bmp,
+            old,
+            bits: bits.cast(),
+            fonts: Fonts::new(96),
+        })
+    }
+    unsafe fn paint(&mut self, a: &Actor, p: Paint) {
+        let dc = self.dc;
+        let mid = W / 2;
+        let width = p.width.min(W) - 4;
+        let base = H - SPRITE + p.dy;
+        let label = (base
+            + if matches!(p.frame, 4 | 7 | 10 | 11 | 13) {
+                7
+            } else {
+                -4
+            })
+        .max(72);
+        GdiFlush();
+        std::slice::from_raw_parts_mut(self.bits, (W * H) as usize).fill(CLEAR);
+        if !a.local && (p.names || p.talk) {
+            let n = width.min((a.label().chars().count() as i32 * 9 + 24).clamp(52, 144));
+            let r = rect(mid - n / 2, label - 20, n, 20);
+            panel(
+                dc,
+                r,
+                if p.talk {
+                    rgb(match p.level {
+                        3 => 0xb83145,
+                        1 => 0x35649a,
+                        _ => 0x16744f,
+                    })
+                } else if a.local {
+                    BRAND
+                } else {
+                    DEEP
+                },
+                9,
+            );
+            draw(
+                dc,
+                self.fonts.small,
+                if p.talk || a.local {
+                    TEXT
+                } else {
+                    rgb(0xe0e3ec)
+                },
+                a.label(),
+                rect(r.left + 4, r.top, n - 8, 20),
+                LINE_TEXT | DT_CENTER,
+            );
+        }
+        if let Some((text, _)) = &a.bubble {
+            let flags = DT_WORDBREAK | DT_CENTER | DT_END_ELLIPSIS | DT_EDITCONTROL;
+            let h = draw(
+                dc,
+                self.fonts.small,
+                TEXT,
+                text,
+                rect(0, 0, width - 16, 52),
+                DT_WORDBREAK | DT_CALCRECT,
+            )
+            .clamp(17, if label < 90 { 34 } else { 51 });
+            let bottom = label
+                - if !a.local && (p.names || p.talk) {
+                    28
+                } else {
+                    6
+                };
+            let r = rect(mid - width / 2, bottom - h - 10, width, h + 10);
+            panel(dc, r, rgb(0xf5f6ff), 10);
+            for i in 0..6 {
+                panel(
+                    dc,
+                    rect(mid - 6 + i, bottom - 1 + i, 12 - i * 2, 1),
+                    rgb(0xf5f6ff),
+                    0,
+                );
+            }
+            draw(
+                dc,
+                self.fonts.small,
+                DEEP,
+                text,
+                rect(r.left + 8, r.top + 5, width - 16, h),
+                flags,
+            );
+        }
+        GdiFlush();
+        let pixels = std::slice::from_raw_parts_mut(self.bits, (W * H) as usize);
+        for c in pixels.iter_mut() {
+            *c = if *c == CLEAR { 0 } else { *c | 0xff000000 };
+        }
+        let frame = art(a.skin, p.frame);
+        for (i, px) in frame.chunks_exact(4).enumerate() {
+            let y = base + i as i32 / 64;
+            if y >= H {
+                break;
+            }
+            if px[3] == 0 {
+                continue;
+            }
+            let col = i as i32 % 64;
+            let x = mid - 32 + if p.left { 63 - col } else { col };
+            pixels[(y * W + x) as usize] = u32::from_le_bytes(px.try_into().unwrap());
+        }
+        motion::effects(pixels, p, base, a.skin);
+    }
+    unsafe fn render(&mut self, a: &mut Actor, p: Paint, bottom: i32, show: bool) -> bool {
+        if !a.create() {
+            return false;
+        }
+        self.paint(a, p);
+        let alpha = BLENDFUNCTION {
+            BlendOp: AC_SRC_OVER as u8,
+            BlendFlags: 0,
+            SourceConstantAlpha: p.opacity,
+            AlphaFormat: AC_SRC_ALPHA as u8,
+        };
+        let ok = UpdateLayeredWindow(
+            a.window,
+            null_mut(),
+            &POINT {
+                x: a.x - W / 2,
+                y: bottom - H,
+            },
+            &SIZE { cx: W, cy: H },
+            self.dc,
+            &POINT::default(),
+            0,
+            &alpha,
+            ULW_ALPHA,
+        ) != 0;
+        if ok && show && (IsWindowVisible(a.window) == 0 || a.previous.is_none()) {
+            return SetWindowPos(
+                a.window,
+                HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_SHOWWINDOW | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE,
+            ) != 0;
+        }
+        ok
+    }
+}
+impl Drop for Surface {
+    fn drop(&mut self) {
+        unsafe {
+            SelectObject(self.dc, self.old);
+            DeleteObject(self.bmp);
+            DeleteDC(self.dc);
+        }
+    }
+}
+
+fn art(skin: usize, frame: usize) -> &'static [u8] {
+    if frame >= 15 {
+        static VOICES: &[u8; 50 * 64 * 64 * 4] = include_bytes!("../voices.bgra");
+        let offset = (skin * 5 + frame - 15) * 64 * 64 * 4;
+        return &VOICES[offset..offset + 64 * 64 * 4];
+    }
+    if frame >= 5 {
+        static EXTRA: &[u8; 100 * 64 * 64 * 4] = include_bytes!("../poses.bgra");
+        let offset = (((frame / 5 - 1) * 10 + skin) * 5 + frame % 5) * 64 * 64 * 4;
+        return &EXTRA[offset..offset + 64 * 64 * 4];
+    }
+    let offset = (skin * 5 + frame) * 64 * 64 * 4;
+    &ART[offset..offset + 64 * 64 * 4]
+}
+
+fn in_call(members: &[Member], me: Option<&str>) -> bool {
+    members
+        .iter()
+        .any(|m| m.voice && Some(m.name.as_str()) == me)
+}
+impl Crew {
+    pub(super) fn reset(&mut self) {
+        *self = Self {
+            clock: self.clock,
+            ..Self::default()
+        };
+    }
+    pub(super) fn clock(&mut self, ms: u64, stamp: Instant) {
+        self.clock = Some((ms, stamp));
+    }
+    fn time(&self, now: Instant) -> u64 {
+        self.clock.map_or_else(
+            || {
+                self.actors
+                    .first()
+                    .map_or(0, |a| now.duration_since(a.arrival).as_millis() as u64)
+            },
+            |(ms, stamp)| ms.saturating_add(now.duration_since(stamp).as_millis() as u64),
+        )
+    }
+    pub(super) fn cancel_trial(&mut self) {
+        self.trial = None;
+        self.preview_until = None;
+    }
+    pub(super) fn try_skin(&mut self, id: u8) {
+        self.locate();
+        self.trial = Some(id.min(9));
+    }
+    fn sync(&mut self, members: &[Member], me: Option<&str>, now: Instant) {
+        let joined = in_call(members, me);
+        self.actors
+            .retain(|a| a.departure.is_none_or(|t| now.duration_since(t) < EXIT));
+        for a in &mut self.actors {
+            if joined && members.iter().any(|m| m.voice && m.name == a.name) {
+                if a.departure.take().is_some() {
+                    a.arrival = now;
+                    a.previous = None;
+                }
+            } else if a.departure.is_none() {
+                a.departure = Some(now);
+                a.bubble = None;
+                a.previous = None;
+            }
+            if a.bubble.as_ref().is_some_and(|(_, until)| now >= *until) {
+                a.bubble = None;
+                a.previous = None;
+            }
+        }
+        if !joined {
+            return;
+        }
+        for m in members.iter().filter(|m| m.voice).take(10) {
+            if self.actors.iter().any(|a| a.name == m.name) {
+                continue;
+            }
+            if self.actors.len() >= 10 {
+                if let Some(i) = self.actors.iter().position(|a| a.departure.is_some()) {
+                    self.actors.remove(i);
+                } else {
+                    break;
+                }
+            }
+            self.actors.push(Actor::new(
+                &m.name,
+                Some(m.name.as_str()) == me,
+                &self.actors,
+                now,
+            ));
+        }
+        // Use server roster order even when the local user joined last.
+        self.actors.sort_by_key(|a| {
+            members
+                .iter()
+                .position(|m| m.voice && m.name == a.name)
+                .unwrap_or(usize::MAX)
+        });
+        let mut used = [false; 10];
+        for m in members.iter().filter(|m| m.voice) {
+            if let Some(id) = m.skin.filter(|&id| id < 10) {
+                used[id as usize] = true;
+            }
+        }
+        for a in self.actors.iter_mut().filter(|a| a.departure.is_none()) {
+            let Some(m) = members.iter().find(|m| m.name == a.name) else {
+                continue;
+            };
+            a.since = m.voice_since;
+            let selected = m
+                .skin
+                .filter(|&x| x < 10)
+                .map(usize::from)
+                .unwrap_or_else(|| {
+                    (0..10)
+                        .map(|i| (a.seed as usize + i) % 10)
+                        .find(|&i| !used[i])
+                        .unwrap_or(0)
+                });
+            used[selected] = true;
+            let skin = if a.local {
+                self.trial.map_or(selected, usize::from)
+            } else {
+                selected
+            };
+            if a.skin != skin {
+                a.skin = skin;
+                a.previous = None;
+            }
+        }
+    }
+    pub(super) fn message(&mut self, members: &[Member], me: Option<&str>, name: &str, text: &str) {
+        let s = settings::get();
+        if !s.crew || !s.crew_chat || !in_call(members, me) {
+            return;
+        }
+        let now = Instant::now();
+        self.sync(members, me, now);
+        if self.secret.as_ref().is_some_and(|w| w.involves(name)) {
+            self.secret = None;
+        }
+        self.say(name, text, now);
+    }
+    fn say(&mut self, name: &str, text: &str, now: Instant) {
+        if let Some(a) = self
+            .actors
+            .iter_mut()
+            .find(|a| a.name == name && a.departure.is_none())
+        {
+            let mut body: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            if let Some((idx, _)) = body.char_indices().nth(100) {
+                body.truncate(idx);
+                body.push('…');
+            }
+            a.bubble = Some((body, now + LIFE));
+            a.previous = None;
+            self.last = None;
+        }
+    }
+    pub(super) fn locate(&mut self) {
+        self.trial = None;
+        self.preview_until = Some(Instant::now() + Duration::from_secs(8));
+        self.last = None;
+        self.bounds = None;
+        for a in &mut self.actors {
+            if a.local {
+                a.x = i32::MIN;
+            }
+            a.previous = None;
+        }
+    }
+    pub(super) unsafe fn update(
+        &mut self,
+        owner: HWND,
+        members: &[Member],
+        me: Option<&str>,
+        s: &Settings,
+    ) {
+        let now = Instant::now();
+        if members
+            .iter()
+            .any(|m| m.sharing && Some(m.name.as_str()) == me)
+        {
+            if !self.actors.is_empty() || self.preview_until.is_some() {
+                self.reset();
+            }
+            return;
+        }
+        let preview = self.preview_until.is_some_and(|end| now < end);
+        if !preview {
+            self.preview_until = None;
+            self.trial = None;
+        }
+        // A local preview never joins voice, starts audio or changes the server roster.
+        let demo;
+        let members = if preview && !in_call(members, me) {
+            let Some(name) = me else {
+                self.reset();
+                return;
+            };
+            demo = [Member {
+                skin: members
+                    .iter()
+                    .find(|m| Some(m.name.as_str()) == me)
+                    .and_then(|m| m.skin),
+                voice_since: 0,
+                name: name.to_owned(),
+                voice: true,
+                voice_channel: 0,
+                muted: true,
+                speaking: false,
+                sharing: false,
+                path: None,
+            }];
+            &demo[..]
+        } else {
+            members
+        };
+        if (!s.crew && !preview)
+            || me.is_none()
+            || (!in_call(members, me) && self.actors.is_empty())
+        {
+            if !self.actors.is_empty() || self.surface.is_some() {
+                self.reset()
+            }
+            return;
+        }
+        self.sync(members, me, now);
+        if self.actors.is_empty() {
+            self.reset();
+            return;
+        }
+        let elapsed = self
+            .last
+            .map_or(Duration::ZERO, |last| now.duration_since(last));
+        let transition = self.actors.iter().any(|a| {
+            a.departure.is_some() || now.duration_since(a.arrival) < Duration::from_millis(430)
+        });
+        if !transition
+            && self.last.is_some()
+            && elapsed < Duration::from_millis(105)
+            && self
+                .actors
+                .iter()
+                .all(|a| a.previous.is_some() || a.window.is_null())
+        {
+            return;
+        }
+        self.last = Some(now);
+        let mut resized = false;
+        if self
+            .bounds
+            .as_ref()
+            .is_none_or(|(_, stamp)| now.duration_since(*stamp) > Duration::from_millis(500))
+        {
+            let monitor = MonitorFromWindow(owner, MONITOR_DEFAULTTONEAREST);
+            let mut info = MONITORINFO {
+                cbSize: size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            if GetMonitorInfoW(monitor, &mut info) == 0 {
+                return;
+            }
+            resized = self.bounds.is_none_or(|(old, _)| {
+                old.rcWork.bottom != info.rcWork.bottom
+                    || old.rcWork.left != info.rcWork.left
+                    || old.rcWork.right != info.rcWork.right
+            });
+            self.bounds = Some((info, now));
+        }
+        let info = self.bounds.unwrap().0;
+        let area = info.rcWork;
+        let foreground = GetForegroundWindow();
+        if self.foreground != foreground {
+            self.foreground = foreground;
+            for a in &mut self.actors {
+                a.previous = None;
+            }
+        }
+        let hide = !preview
+            && s.crew_fullscreen
+            && foreground != owner
+            && fullscreen(foreground, info.rcMonitor);
+        if hide {
+            for a in &mut self.actors {
+                a.previous = None;
+                if !a.window.is_null() && IsWindowVisible(a.window) != 0 {
+                    ShowWindow(a.window, SW_HIDE);
+                }
+                a.bubble = None;
+            }
+            return;
+        }
+        let time = self.time(now);
+        let start = self
+            .actors
+            .iter()
+            .filter(|a| a.departure.is_none())
+            .map(|a| a.since)
+            .max()
+            .unwrap_or(0);
+        let ms = if self.clock.is_some() {
+            time.saturating_sub(start)
+        } else {
+            time
+        };
+        if self.surface.is_none() {
+            self.surface = Surface::new();
+        }
+        let Some(surface) = &mut self.surface else {
+            return;
+        };
+        let count = self
+            .actors
+            .iter()
+            .filter(|a| a.departure.is_none())
+            .count()
+            .max(1) as i32;
+        let lane = (area.right - area.left) / count;
+        let width = lane.clamp(72, W);
+        self.pulses.retain(|name, _| {
+            members
+                .iter()
+                .any(|m| m.voice && !m.muted && &m.name == name)
+        });
+        let secret = self
+            .secret
+            .as_ref()
+            .and_then(|w| w.scene(&self.actors, now));
+        if secret.is_none() {
+            self.secret = None;
+        }
+        let pair = secret
+            .map(|w| w.pair)
+            .or_else(|| conversation::partners(&self.actors, &self.pulses, time));
+        let step =
+            ((area.right - area.left).max(600) as f32 * elapsed.as_secs_f32().min(0.3) * 0.48)
+                .max(1.) as i32;
+        for (i, a) in self.actors.iter_mut().enumerate() {
+            if !s.crew_chat && a.bubble.take().is_some() {
+                a.previous = None;
+            }
+            let talk = members
+                .iter()
+                .any(|m| m.name == a.name && m.voice && m.speaking && !m.muted);
+            let center = area.left + lane * i as i32 + lane / 2;
+            let old = a.x;
+            let mut p = a.pose(now, talk, s.crew_names, width);
+            if a.departure.is_none() {
+                if a.since != 0 && time.saturating_sub(a.since) > 450 {
+                    p.opacity = 255;
+                    p.dy = 0;
+                }
+                a.sample(
+                    ms,
+                    i,
+                    if pair.is_some() { 1 } else { count as usize },
+                    center,
+                    lane,
+                    &mut p,
+                );
+                a.converse(
+                    &mut p,
+                    i,
+                    center,
+                    lane,
+                    time,
+                    pair,
+                    self.pulses.get(&a.name),
+                    step,
+                    secret,
+                );
+            } else if a.x == i32::MIN {
+                continue;
+            }
+            if a.previous != Some(p)
+                || old != a.x
+                || resized
+                || a.window.is_null()
+                || IsWindowVisible(a.window) == 0
+            {
+                if surface.render(a, p, area.bottom, true) {
+                    a.previous = Some(p);
+                }
+            }
+        }
+    }
+}
+unsafe fn fullscreen(hwnd: HWND, monitor: RECT) -> bool {
+    if hwnd.is_null() || hwnd == GetShellWindow() {
+        return false;
+    }
+    let mut r = RECT::default();
+    let mut class = [0u16; 64];
+    let n = GetClassNameW(hwnd, class.as_mut_ptr(), 64);
+    if n > 0
+        && matches!(
+            String::from_utf16_lossy(&class[..n as usize]).as_str(),
+            "WorkerW" | "Progman"
+        )
+    {
+        return false;
+    }
+    let mut origin = POINT::default();
+    if GetClientRect(hwnd, &mut r) == 0 || ClientToScreen(hwnd, &mut origin) == 0 {
+        return false;
+    }
+    origin.x <= monitor.left
+        && origin.y <= monitor.top
+        && origin.x + r.right >= monitor.right
+        && origin.y + r.bottom >= monitor.bottom
+}
+pub(super) unsafe fn portrait(
+    dc: HDC,
+    skin: usize,
+    pose: usize,
+    x: i32,
+    y: i32,
+    size: i32,
+    bg: u32,
+) {
+    let mut info = BITMAPINFO::default();
+    info.bmiHeader = BITMAPINFOHEADER {
+        biSize: size_of::<BITMAPINFOHEADER>() as u32,
+        biWidth: 64,
+        biHeight: -64,
+        biPlanes: 1,
+        biBitCount: 32,
+        ..Default::default()
+    };
+    let mut buf = [0u32; 64 * 64];
+    for (dst, src) in buf.iter_mut().zip(art(skin, pose).chunks_exact(4)) {
+        *dst = if src[3] == 0 {
+            bg
+        } else {
+            u32::from_le_bytes(src.try_into().unwrap())
+        };
+    }
+    StretchDIBits(
+        dc,
+        x,
+        y,
+        size,
+        size,
+        0,
+        0,
+        64,
+        64,
+        buf.as_ptr().cast(),
+        &info,
+        DIB_RGB_COLORS,
+        SRCCOPY,
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn room() -> Vec<Member> {
+        (0..10)
+            .map(|i| Member {
+                skin: None,
+                voice_since: 0,
+                name: format!("Oyuncu{i}"),
+                voice: true,
+                voice_channel: 0,
+                muted: false,
+                speaking: i == 2,
+                sharing: false,
+                path: None,
+            })
+            .collect()
+    }
+    #[test]
+    fn private_replies_only_animate_active_partners() {
+        let now = Instant::now();
+        let mut c = Crew::default();
+        let mut roster = room();
+        roster[1].voice = false;
+        c.sync(&roster, Some("Oyuncu0"), now);
+        c.whisper(&roster, "Oyuncu0", "Oyuncu1", now);
+        assert!(c.secret.is_none());
+        c.whisper(&roster, "Oyuncu0", "Oyuncu2", now);
+        let w = c.secret.as_ref().unwrap();
+        let scene = w.scene(&c.actors, now).unwrap();
+        assert_eq!(scene.pair, (0, 1));
+        assert_eq!(scene.sender, 0);
+        assert!(c.actors.iter().all(|a| a.bubble.is_none()));
+        assert!(w.scene(&c.actors, now + Duration::from_secs(4)).is_none());
+        c.actors[1].since += 1;
+        assert!(w.scene(&c.actors, now).is_none());
+    }
+    #[test]
+    fn local_sprite_alone_muted_and_with_friends() {
+        let t = Instant::now();
+        let mut c = Crew::default();
+        let mut members = room();
+        let me = Some("Oyuncu4");
+        members[4].muted = true;
+        c.sync(&members[4..5], me, t);
+        assert_eq!(c.actors.len(), 1);
+        let skin = c.actors[0].skin;
+        assert_eq!(c.actors[0].label(), "");
+        c.say("Oyuncu4", "Selam!", t);
+        assert_eq!(c.actors[0].bubble.as_ref().unwrap().0, "Selam!");
+        unsafe {
+            let mut surface = Surface::new().unwrap();
+            let a = &mut c.actors[0];
+            a.x = 160;
+            let p = a.pose(t + Duration::from_secs(1), false, true, 190);
+            assert!(surface.render(a, p, 800, false));
+            if std::env::var_os("SES_RENDER_PREFS").is_some() {
+                std::fs::write(
+                    "target/crew-self.raw",
+                    std::slice::from_raw_parts(surface.bits.cast::<u8>(), (W * H * 4) as usize),
+                )
+                .unwrap();
+            }
+        }
+        c.sync(&members, me, t + LIFE);
+        assert_eq!(c.actors.len(), 10);
+        assert_eq!(c.actors.iter().filter(|a| a.local).count(), 1);
+        assert_eq!(c.actors[4].skin, skin);
+        assert!(c.actors[0].bubble.is_none());
+        assert_eq!(c.actors[0].label(), "Oyuncu0");
+    }
+    #[test]
+    fn join_chat_walk_sit_leave() {
+        let mut c = Crew::default();
+        let mut m = room();
+        let t = Instant::now();
+        let me = Some("Oyuncu0");
+        m[0].voice = false;
+        c.sync(&m, me, t);
+        assert!(c.actors.is_empty());
+        m[0].voice = true;
+        c.sync(&m, me, t);
+        assert_eq!(
+            c.actors
+                .iter()
+                .map(|a| a.skin)
+                .collect::<std::collections::HashSet<_>>()
+                .len(),
+            10
+        );
+        c.say("Oyuncu1", "Selam!", t);
+        c.sync(&m, me, t + LIFE - Duration::from_millis(1));
+        assert_eq!(c.actors[1].bubble.as_ref().unwrap().0, "Selam!");
+        c.sync(&m, me, t + LIFE);
+        assert!(c.actors.iter().all(|a| a.bubble.is_none()));
+        let mut sit = false;
+        let mut walk = false;
+        for i in 0..1900 {
+            let now = t + Duration::from_millis(i * 120);
+            let a = &mut c.actors[1];
+            let mut p = a.pose(now, false, true, 130);
+            a.sample(i * 120, 0, 1, 165, 130, &mut p);
+            assert!((100..=230).contains(&a.x));
+            sit |= matches!(p.frame, 4 | 10 | 11 | 13);
+            walk |= a.x != 165;
+        }
+        assert!(sit && walk);
+        let end = t + Duration::from_secs(19);
+        m[1].voice = false;
+        c.sync(&m, me, end);
+        assert!(
+            c.actors
+                .last()
+                .unwrap()
+                .pose(end + EXIT / 2, false, true, 140)
+                .opacity
+                < 255
+        );
+        c.sync(&m, me, end + EXIT);
+        assert_eq!(c.actors.len(), 9);
+        c.say("Oyuncu1", "gone", end + EXIT);
+        assert!(c.actors.iter().all(|a| a.bubble.is_none()));
+        m[0].voice = false;
+        c.sync(&m, me, end + EXIT);
+        c.sync(&m, me, end + EXIT * 2);
+        assert!(c.actors.is_empty());
+    }
+    #[test]
+    fn solo_window_is_visible_and_topmost() {
+        // Exercise the real update path outside the virtual desktop without covering user windows.
+        unsafe {
+            let mut c = Crew::default();
+            let mut s = Settings::default();
+            s.crew_fullscreen = false;
+            let mut members = room();
+            members.truncate(1);
+            let info = MONITORINFO {
+                rcWork: rect(-30000, -30000, 1280, 720),
+                ..Default::default()
+            };
+            c.bounds = Some((info, Instant::now()));
+            c.update(null_mut(), &members, Some("Oyuncu0"), &s);
+            let hwnd = c.actors[0].window;
+            assert!(!hwnd.is_null());
+            assert_ne!(IsWindowVisible(hwnd), 0);
+            let mut affinity = u32::MAX;
+            assert_ne!(GetWindowDisplayAffinity(hwnd, &mut affinity), 0);
+            assert_eq!(affinity, WDA_NONE);
+            assert_ne!(GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST, 0);
+            let mut r = RECT::default();
+            assert_ne!(GetWindowRect(hwnd, &mut r), 0);
+            assert_eq!(r.bottom, info.rcWork.bottom);
+            assert_eq!(r.left + W / 2, info.rcWork.left + 640);
+            c.actors[0].arrival = Instant::now() - Duration::from_secs(1);
+            c.last = None;
+            c.update(null_mut(), &members, Some("Oyuncu0"), &s);
+            assert_eq!(c.actors[0].previous.unwrap().dy, 0);
+            members[0].sharing = true;
+            c.update(null_mut(), &members, Some("Oyuncu0"), &s);
+            assert!(c.actors.is_empty());
+            members[0].sharing = false;
+            s.crew = false;
+            c.update(null_mut(), &members, Some("Oyuncu0"), &s);
+            assert_eq!(IsWindow(hwnd), 0);
+            c.locate();
+            c.bounds = Some((info, Instant::now()));
+            c.update(null_mut(), &[], Some("Oyuncu0"), &s);
+            assert_ne!(IsWindowVisible(c.actors[0].window), 0);
+            c.preview_until = Some(Instant::now());
+            c.update(null_mut(), &[], Some("Oyuncu0"), &s);
+            assert!(c.actors.is_empty());
+        }
+    }
+    #[test]
+    fn two_clients_same_timeline_and_costumes() {
+        let t = Instant::now();
+        let mut m = room();
+        for (i, v) in m.iter_mut().enumerate() {
+            v.voice_since = 60000 + i as u64 * 10;
+        }
+        m[6].skin = Some(2);
+        let mut a = Crew::default();
+        let mut b = Crew::default();
+        a.clock(60300, t);
+        b.clock(63300, t + Duration::from_secs(3));
+        a.sync(&m[4..], Some("Oyuncu6"), t);
+        a.sync(&m, Some("Oyuncu6"), t + Duration::from_secs(1));
+        b.sync(&m, Some("Oyuncu1"), t + Duration::from_secs(3));
+        assert_eq!(a.actors[6].skin, 2);
+        let mut poses = std::collections::HashSet::new();
+        for k in 0..2500 {
+            let now = t + Duration::from_millis(4000 + k * 121);
+            let x = a.time(now) - 60090;
+            let y = b.time(now) - 60090;
+            for (i, (one, two)) in a.actors.iter_mut().zip(&mut b.actors).enumerate() {
+                assert_eq!((&one.name, one.skin), (&two.name, two.skin));
+                let mut p = one.pose(now, k % 20 == 0, true, 120);
+                let mut q = two.pose(now, k % 20 == 0, true, 120);
+                one.sample(x, i, 10, 100, 120, &mut p);
+                two.sample(y, i, 10, 100, 120, &mut q);
+                assert_eq!((p, one.x), (q, two.x));
+                q = two.pose(now, k % 20 == 0, true, 190);
+                two.sample(y, i, 10, 200, 320, &mut q);
+                assert_eq!(
+                    (p.frame, p.left, p.phase, p.fx, p.dy),
+                    (q.frame, q.left, q.phase, q.fx, q.dy)
+                );
+                poses.insert(p.frame);
+            }
+        }
+        assert_eq!(poses.len(), 15);
+    }
+    #[test]
+    fn ten_hidden_windows() {
+        unsafe {
+            let mut c = Crew::default();
+            let now = Instant::now();
+            c.sync(&room(), Some("Oyuncu0"), now);
+            c.say("Oyuncu2", "Selam! Oyuna girelim mi?", now);
+            let mut surf = Surface::new().unwrap();
+            let start = Instant::now();
+            for j in 0..20 {
+                for (i, a) in c.actors.iter_mut().enumerate() {
+                    a.x = i as i32 * 160 + 80;
+                    let mut pose = a.pose(now + Duration::from_secs(1), i == 2, true, 160);
+                    pose.frame = j % 5;
+                    assert!(surf.render(a, pose, 800, false));
+                    assert_eq!(IsWindowVisible(a.window), 0);
+                    let ex = GetWindowLongW(a.window, GWL_EXSTYLE) as u32;
+                    assert_ne!(ex & WS_EX_TRANSPARENT, 0);
+                    assert_ne!(ex & WS_EX_NOACTIVATE, 0);
+                    if j == 1 && i == 2 && std::env::var_os("SES_RENDER_PREFS").is_some() {
+                        std::fs::write(
+                            "target/crew-bubble.raw",
+                            std::slice::from_raw_parts(
+                                surf.bits.cast::<u8>(),
+                                (W * H * 4) as usize,
+                            ),
+                        )
+                        .unwrap();
+                    }
+                }
+            }
+            eprintln!("10 hidden companions per frame: {:?}", start.elapsed() / 20);
+            let hwnd = c.actors[0].window;
+            c.reset();
+            assert_eq!(IsWindow(hwnd), 0);
+        }
+    }
+}
+
+#[test]
+#[ignore = "Exports a synthetic desktop strip using the native sprite renderer"]
+fn export_crew_demo() {
+    use std::io::Write;
+    unsafe {
+        let mut surface = Surface::new().unwrap();
+        let begin = Instant::now();
+        let mut actors = Vec::new();
+        for (i, name) in ["Deniz", "Ece", "Ali", "Ada"].into_iter().enumerate() {
+            let mut actor = Actor::new(name, i == 0, &actors, begin);
+            actor.skin = [0, 1, 5, 9][i];
+            actors.push(actor);
+        }
+        let mut out =
+            std::io::BufWriter::new(std::fs::File::create("target/crew-demo.bgra").unwrap());
+        let mut frame = vec![0u32; 800 * 190];
+        for j in 0..80 {
+            let t = j * 100;
+            let now = begin + Duration::from_millis(t);
+            let secret = match t {
+                500..=4299 => Some(conversation::Secret {
+                    pair: (0, 3),
+                    sender: 0,
+                    elapsed: t - 500,
+                }),
+                4300..=7599 => Some(conversation::Secret {
+                    pair: (0, 3),
+                    sender: 3,
+                    elapsed: t - 4300,
+                }),
+                _ => None,
+            };
+            let pair = secret.map(|w| w.pair);
+            frame[..800 * 168].fill(0xff272938);
+            frame[800 * 168..].fill(0xff181923);
+            frame[800 * 168..800 * 169].fill(0xff55586f);
+            for (i, a) in actors.iter_mut().enumerate() {
+                let mid = i as i32 * 200 + 100;
+                let mut pose = a.pose(now, false, true, 184);
+                a.sample(t + 3600, i, 1, mid, 200, &mut pose);
+                a.converse(&mut pose, i, mid, 200, t, pair, None, 38, secret);
+                surface.paint(a, pose);
+                let pixels = std::slice::from_raw_parts(surface.bits, (W * H) as usize);
+                for (k, &src) in pixels.iter().enumerate() {
+                    if src == 0 {
+                        continue;
+                    }
+                    let x = a.x - W / 2 + k as i32 % W;
+                    if !(0..800).contains(&x) {
+                        continue;
+                    }
+                    let dest = &mut frame[k / W as usize * 800 + x as usize];
+                    let alpha = pose.opacity as u32;
+                    let mix = |n: u32| {
+                        ((((src >> n) & 255) * alpha + ((*dest >> n) & 255) * (255 - alpha)) / 255)
+                            << n
+                    };
+                    *dest = 0xff000000 | mix(0) | mix(8) | mix(16);
+                }
+            }
+            out.write_all(std::slice::from_raw_parts(
+                frame.as_ptr().cast(),
+                frame.len() * 4,
+            ))
+            .unwrap();
+        }
+    }
+}

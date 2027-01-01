@@ -1,0 +1,590 @@
+use super::*;
+
+impl Link {
+    // Users not in voice may still watch or share in the default screen lobby.
+    pub(super) fn lobby(&self) -> i64 {
+        self.user.voice_channel.max(0)
+    }
+    pub(super) fn shares_lobby(&self, other: &Link) -> bool {
+        self.space == other.space && self.lobby() == other.lobby()
+    }
+    pub(super) fn can_signal(&self, other: &Link) -> bool {
+        self.role != Role::ReadOnly
+            && other.role != Role::ReadOnly
+            && self.shares_lobby(other)
+            && (self.user.voice && other.user.voice
+                || self.user.sharing && other.user.watching
+                || other.user.sharing && self.user.watching)
+    }
+    pub(super) fn send(&self, reply: Reply) -> Result<()> {
+        self.control.try_send(json(&reply))?;
+        Ok(())
+    }
+    pub(super) fn notice(&self, text: &str) -> Result<()> {
+        self.send(Reply::Notice(text.to_owned()))
+    }
+}
+
+impl Room {
+    pub(super) fn account(&self, name: &str) -> Result<Option<String>> {
+        if !(1..=20).contains(&name.trim().chars().count()) {
+            return Ok(None);
+        }
+        Ok(self
+            .db
+            .query_row(
+                "SELECT name FROM accounts WHERE name_key=?1",
+                [name.trim().to_lowercase()],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    pub(super) fn add_member(&self, id: u8, name: &str) -> Result<()> {
+        let sender = &self.members[&id];
+        if !sender.can_manage() {
+            return sender.notice("Üye eklemek için yönetici yetkisi gerekiyor.");
+        }
+        if sender.space == PUBLIC {
+            return sender.notice("Genel sunucuya herkes erişebilir.");
+        }
+        let Some(target) = self.account(name)? else {
+            return sender.notice("Kullanıcı bulunamadı.");
+        };
+        let key = target.to_lowercase();
+        let spaces = self.spaces(&key)?;
+        if spaces.iter().any(|s| s.id == sender.space) {
+            return sender.notice("Kullanıcı zaten bu sunucuda.");
+        }
+        if spaces.len() >= MAX_SPACES {
+            return sender.notice("Kullanıcının sunucu sınırı dolu.");
+        }
+        self.db.execute(
+            "INSERT INTO space_members(space_id,name_key) VALUES (?1,?2)",
+            (sender.space, &key),
+        )?;
+        // Membership is not a switch acknowledgement. The new member keeps
+        // their current text view, voice channel, and media session.
+        if let Some(link) = self
+            .members
+            .values()
+            .find(|l| l.opted_in && l.user.name == target)
+        {
+            let _ = link.send(Reply::Membership(self.spaces(&key)?));
+        }
+        sender.notice(&format!("{target} sunucuya eklendi."))?;
+        self.admin(id)
+    }
+
+    fn channels(&self, space: i64) -> Result<Vec<Channel>> {
+        let mut stmt = self
+            .db
+            .prepare_cached("SELECT id,name,voice FROM channels WHERE space_id=?1 ORDER BY id")?;
+        let rows = stmt.query_map([space], |r| {
+            Ok(Channel {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                voice: r.get(2)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub(super) fn send_channels(&self, id: u8) -> Result<()> {
+        let l = &self.members[&id];
+        l.send(Reply::Channels {
+            active: l.text_channel,
+            items: self.channels(l.space)?,
+        })
+    }
+
+    fn channel_valid(&self, space: i64, channel: i64, voice: bool) -> Result<bool> {
+        if channel <= 0 {
+            return Ok(channel == 0);
+        }
+        Ok(self.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM channels WHERE id=?1 AND space_id=?2 AND voice=?3)",
+            (channel, space, voice),
+            |r| r.get(0),
+        )?)
+    }
+
+    fn text_error(&self, id: u8, message: &str) -> Result<()> {
+        let l = &self.members[&id];
+        l.notice(message)?;
+        l.send(Reply::TextReady(l.text_channel))?;
+        self.send_channels(id)
+    }
+
+    pub(super) fn create_channel(&mut self, id: u8, name: &str, voice: bool) -> Result<()> {
+        if !self.members[&id].can_manage() {
+            return self.text_error(id, "Kanal açmak için yönetici yetkisi gerekiyor.");
+        }
+        let name = name.trim();
+        if !(1..=32).contains(&name.chars().count()) || name.chars().any(char::is_control) {
+            return self.text_error(id, "Kanal adı 1–32 karakter olmalı.");
+        }
+        let space = self.members[&id].space;
+        let channels = self.channels(space)?;
+        let same_kind = channels.iter().filter(|c| c.voice == voice);
+        if same_kind.clone().count() >= 12 {
+            return self.text_error(id, "Bu türden en fazla 12 özel kanal açılabilir.");
+        }
+        let folded = name.to_lowercase();
+        if folded == "genel"
+            || same_kind
+                .into_iter()
+                .any(|c| c.name.to_lowercase() == folded)
+        {
+            return self.text_error(id, "Bu kanal adı kullanımda.");
+        }
+        self.db.execute(
+            "INSERT INTO channels(space_id,name,voice) VALUES (?1,?2,?3)",
+            (space, name, voice),
+        )?;
+        let new_id = self.db.last_insert_rowid();
+        if !voice {
+            self.cancel_channel_upload(id)?;
+        }
+        let l = self.members.get_mut(&id).unwrap();
+        if !voice {
+            l.text_channel = new_id;
+        }
+        l.send(Reply::TextReady(l.text_channel))?;
+        let items = self.channels(space)?;
+        for (&other, link) in &self.members {
+            if other != id && link.space == space && link.opted_in {
+                let _ = link.send(Reply::Channels {
+                    active: link.text_channel,
+                    items: items.clone(),
+                });
+            }
+        }
+        let l = &self.members[&id];
+        l.send(Reply::Channels {
+            active: l.text_channel,
+            items,
+        })
+    }
+
+    pub(super) fn open_text(&mut self, id: u8, channel: i64) -> Result<()> {
+        let space = self.members[&id].space;
+        if !self.channel_valid(space, channel, false)? {
+            return self.text_error(id, "Metin kanalı bulunamadı.");
+        }
+        if self.members[&id].text_channel != channel {
+            self.cancel_channel_upload(id)?;
+        }
+        let l = self.members.get_mut(&id).unwrap();
+        l.text_channel = channel;
+        l.send(Reply::TextReady(channel))?;
+        self.send_channels(id)?;
+        self.history(space, channel, &self.members[&id].control)?;
+        self.photos(id)
+    }
+
+    pub(super) fn join_voice(&mut self, id: u8, channel: i64) -> Result<()> {
+        let space = self.members[&id].space;
+        if channel != -1 && self.members[&id].role == Role::ReadOnly {
+            let l = &self.members[&id];
+            l.notice("Bu sunucuda ses kanalına katılamazsın.")?;
+            l.send(self.users(l))?;
+            return l.send(Reply::VoiceReady(l.user.voice_channel));
+        }
+        if channel != -1 && !self.channel_valid(space, channel, true)? {
+            let l = &self.members[&id];
+            l.notice("Ses kanalı bulunamadı.")?;
+            l.send(self.users(l))?;
+            return l.send(Reply::VoiceReady(l.user.voice_channel));
+        }
+        let l = self.members.get_mut(&id).unwrap();
+        if l.user.voice_channel != channel {
+            if l.lobby() != channel.max(0) {
+                l.user.sharing = false;
+                l.user.watching = false;
+            }
+            l.user.voice_channel = channel;
+            l.user.voice = channel >= 0;
+            l.user.voice_since = if l.user.voice { crew_ms() } else { 0 };
+            l.user.session = rand::random();
+        }
+        self.roster(space);
+        self.members[&id].send(Reply::VoiceReady(channel))
+    }
+
+    pub(super) fn inbox(&self, id: u8) -> Result<()> {
+        let l = &self.members[&id];
+        // Only accounts created during authenticated sessions are listed.
+        // No private memberships, photos or voice state are exposed here.
+        let mut stmt = self.db.prepare_cached(
+            "WITH recent(peer,seq) AS (
+               SELECT sender,id FROM messages WHERE recipient=?1 AND received=file_size
+               UNION ALL SELECT recipient,id FROM messages WHERE sender=?1 AND recipient IS NOT NULL AND received=file_size
+             )
+             SELECT a.name FROM accounts a LEFT JOIN recent r ON r.peer=a.name_key
+             WHERE a.name_key<>?1 GROUP BY a.name_key
+             ORDER BY MAX(r.seq) DESC,a.name_key LIMIT 100",
+        )?;
+        let names = stmt.query_map([l.user.name.to_lowercase()], |r| r.get(0))?;
+        l.send(Reply::Inbox(names.collect::<rusqlite::Result<_>>()?))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Receiver {
+        events: mpsc::Receiver<Message>,
+        audio: mpsc::Receiver<Media>,
+        video: mpsc::Receiver<Media>,
+    }
+    impl Receiver {
+        fn drain(&mut self) -> Vec<Reply> {
+            let mut events = Vec::new();
+            while let Ok(msg) = self.events.try_recv() {
+                events.push(serde_json::from_str(msg.to_text().unwrap()).unwrap());
+            }
+            events
+        }
+    }
+
+    fn fixture() -> Result<(Room, Vec<Receiver>)> {
+        let mut db = Connection::open_in_memory()?;
+        init_schema(&mut db)?;
+        let mut room = Room {
+            db,
+            members: HashMap::new(),
+            auth: Default::default(),
+        };
+        let mut streams = Vec::new();
+        for id in 0u8..3 {
+            let name = format!("User{id}");
+            room.db.execute(
+                "INSERT INTO accounts(name_key,name,password_hash) VALUES (?1,?2,'test')",
+                (name.to_lowercase(), &name),
+            )?;
+            let (control, events) = mpsc::channel(128);
+            let (audio, a) = mpsc::channel(8);
+            let (video, v) = mpsc::channel(8);
+            room.members.insert(
+                id,
+                Link {
+                    role: if id == 0 { Role::Owner } else { Role::Member },
+                    user: User {
+                        id,
+                        session: 42,
+                        name,
+                        skin: None,
+                        voice: false,
+                        voice_channel: -1,
+                        voice_since: 0,
+                        muted: false,
+                        sharing: false,
+                        watching: false,
+                    },
+                    space: PUBLIC,
+                    text_channel: 0,
+                    opted_in: true,
+                    crew: true,
+                    shared_crew: true,
+                    last_expression: 0,
+                    photo: String::new(),
+                    control,
+                    audio,
+                    video,
+                },
+            );
+            streams.push(Receiver {
+                events,
+                audio: a,
+                video: v,
+            });
+        }
+        permissions::ensure_public_owner(&room.db)?;
+        Ok((room, streams))
+    }
+
+    #[test]
+    fn migration_preserves_membership_and_text_isolation() -> Result<()> {
+        let (mut r, mut rx) = fixture()?;
+        r.db.execute_batch(
+            "ALTER TABLE spaces ADD COLUMN invite TEXT NOT NULL DEFAULT '';
+            INSERT INTO spaces(id,name) VALUES(8,'Private');
+            INSERT INTO space_members(name_key,space_id) VALUES ('user0',8);
+            INSERT INTO space_chat(space_id,name,body) VALUES(8,'User0','old');",
+        )?;
+        init_schema(&mut r.db)?;
+        init_schema(&mut r.db)?;
+        assert_eq!(r.spaces("user0")?.len(), 2);
+        assert_eq!(r.spaces("user1")?.len(), 1);
+        r.handle(0, Request::SwitchSpace(8))?;
+        assert!(
+            matches!(rx[0].drain().as_slice(),[Reply::Spaces{active:8,..},Reply::Channels{active:0,..},Reply::Role{role:Role::Owner,..},Reply::Past(post),..] if post.text=="old")
+        );
+        rx[1].drain();
+        r.handle(0, Request::AddMember("USER1".into()))?;
+        assert!(matches!(rx[1].drain().as_slice(),[Reply::Membership(items)] if items.len()==2));
+        assert_eq!(r.members[&1].space, PUBLIC);
+        r.handle(1, Request::SwitchSpace(8))?;
+        r.handle(
+            0,
+            Request::CreateChannel {
+                name: "Side".into(),
+                voice: false,
+            },
+        )?;
+        let channel = r.members[&0].text_channel;
+        assert!(channel > 0);
+        for s in &mut rx {
+            s.drain();
+        }
+        r.handle(0, Request::Chat("hidden".into()))?;
+        assert!(rx[1].events.is_empty() && rx[2].events.is_empty());
+        r.handle(0, Request::Chat("@User1 @User2".into()))?;
+        assert!(matches!(rx[1].drain().as_slice(),[Reply::Mention(c)] if *c==channel));
+        assert!(rx[2].events.is_empty());
+        r.handle(2, Request::OpenText(channel))?;
+        assert_eq!(r.members[&2].text_channel, 0);
+        assert!(!rx[2].drain().iter().any(|e| matches!(e, Reply::Past(..))));
+        r.handle(1, Request::OpenText(channel))?;
+        assert!(
+            matches!(rx[1].drain().as_slice(),[Reply::TextReady(_),Reply::Channels{..},Reply::Past(post),Reply::Past(..)] if post.text=="hidden")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn voice_switch_invalidates_queued_media_and_scopes_signals() -> Result<()> {
+        let (mut r, mut rx) = fixture()?;
+        r.handle(
+            0,
+            Request::CreateChannel {
+                name: "Voice".into(),
+                voice: true,
+            },
+        )?;
+        let channel = r.channels(PUBLIC)?[0].id;
+        for id in 0..3 {
+            r.handle(id, Request::Voice(true))?;
+        }
+        r.handle(0, Request::Share(true))?;
+        r.handle(1, Request::Watch(true))?;
+        let voice = media(VOICE, 2, 1, &[1]);
+        let screen = media(SCREEN, 2, 1, &[1]);
+        r.forward(0, &voice);
+        r.forward(0, &screen);
+        let a = rx[1].audio.try_recv()?;
+        let v = rx[1].video.try_recv()?;
+        assert!(r.current_media(1, &a) && r.current_media(1, &v));
+        r.handle(1, Request::VoiceChannel(channel))?;
+        assert!(!r.current_media(1, &a) && !r.current_media(1, &v));
+        let Reply::Users(users) = r.users(&r.members[&0]) else {
+            panic!()
+        };
+        assert!(!users[1].voice && !users[1].watching);
+        assert_eq!(users[1].voice_channel, channel);
+        rx[1].drain();
+        let session = r.members[&1].user.session;
+        r.handle(0, Request::Signal(1, session, "test".into()))?;
+        r.handle(0, Request::Expression(2))?;
+        r.forward(0, &voice);
+        r.forward(0, &screen);
+        assert!(rx[1].events.is_empty() && rx[1].audio.is_empty() && rx[1].video.is_empty());
+        r.handle(1, Request::VoiceChannel(0))?;
+        assert!(!r.current_media(1, &a));
+        Ok(())
+    }
+
+    #[test]
+    fn whisper_observer_only_gets_motion_in_same_call() -> Result<()> {
+        let (mut r, mut rx) = fixture()?;
+        for i in 0..3 {
+            r.handle(i, Request::Voice(true))?;
+        }
+        for x in &mut rx {
+            x.drain();
+        }
+        let dm = || Request::Direct {
+            to: "User1".into(),
+            text: "private contents".into(),
+        };
+        r.handle(0, dm())?;
+        let observer = rx[2].drain();
+        assert!(
+            matches!(observer.as_slice(),[Reply::Whisper{from,to,..}] if from=="User0"&&to=="User1")
+        );
+        for x in &mut rx[..2] {
+            assert!(matches!(
+                x.drain().as_slice(),
+                [Reply::Whisper { .. }, Reply::Direct { .. }]
+            ));
+        }
+        r.members.get_mut(&2).unwrap().user.voice_channel = 8;
+        r.handle(0, dm())?;
+        assert!(rx[2].drain().is_empty());
+        r.members.get_mut(&2).unwrap().user.voice_channel = 0;
+        r.members.get_mut(&2).unwrap().space = 8;
+        r.handle(0, dm())?;
+        assert!(rx[2].drain().is_empty());
+        Ok(())
+    }
+    #[test]
+    fn direct_messages_are_private_and_follow_renames() -> Result<()> {
+        let (mut r, mut rx) = fixture()?;
+        r.handle(
+            0,
+            Request::Direct {
+                to: "USER1".into(),
+                text: "hello".into(),
+            },
+        )?;
+        assert!(matches!(rx[0].drain().as_slice(),[Reply::Direct{peer,..}] if peer=="User1"));
+        assert!(matches!(rx[1].drain().as_slice(),[Reply::Direct{peer,..}] if peer=="User0"));
+        assert!(rx[2].events.is_empty());
+        r.handle(2, Request::OpenDm("User0".into()))?;
+        assert!(
+            matches!(rx[2].drain().as_slice(),[Reply::DmHistory{items,..}] if items.is_empty())
+        );
+        r.members.remove(&0);
+        r.db.execute(
+            "UPDATE accounts SET name='New',name_key='new' WHERE name_key='user0'",
+            [],
+        )?;
+        r.handle(1, Request::OpenDm("new".into()))?;
+        assert!(
+            matches!(rx[1].drain().as_slice(),[Reply::DmHistory{items,..}] if items.len()==1 && items[0].name=="New" && items[0].text=="hello")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn roles_revoke_media_and_protect_deletion() -> Result<()> {
+        let (mut room, mut rx) = fixture()?;
+        room.handle(
+            2,
+            Request::SetRole {
+                name: "User2".into(),
+                role: Role::Admin,
+            },
+        )?;
+        assert_eq!(room.members[&2].role, Role::Member);
+        room.handle(1, Request::Voice(true))?;
+        room.handle(1, Request::Share(true))?;
+        room.handle(
+            0,
+            Request::SetRole {
+                name: "User1".into(),
+                role: Role::ReadOnly,
+            },
+        )?;
+        assert!(!room.members[&1].user.voice && !room.members[&1].user.sharing);
+        room.handle(1, Request::Voice(true))?;
+        room.handle(1, Request::Share(true))?;
+        room.handle(1, Request::Chat("rejected".into()))?;
+        assert!(!room.members[&1].user.voice && !room.members[&1].user.sharing);
+        assert_eq!(
+            room.db
+                .query_row("SELECT count(*) FROM messages", [], |r| r.get::<_, i64>(0))?,
+            0
+        );
+        room.handle(2, Request::Chat("original".into()))?;
+        let message = room.db.last_insert_rowid();
+        room.handle(1, Request::Delete(message))?;
+        assert!(
+            rx[1]
+                .drain()
+                .iter()
+                .all(|r| !matches!(r, Reply::Deleted(_)))
+        );
+        room.handle(
+            0,
+            Request::SetRole {
+                name: "User1".into(),
+                role: Role::Admin,
+            },
+        )?;
+        room.handle(1, Request::Delete(message))?;
+        assert!(
+            rx[2]
+                .drain()
+                .iter()
+                .any(|r| matches!(r,Reply::Deleted(n) if *n==message))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn attachments_are_private_until_complete_and_deleted_with_post() -> Result<()> {
+        use base64::{Engine as _, engine::general_purpose::STANDARD};
+        let (mut room, mut rx) = fixture()?;
+        let size = FILE_CHUNK as u64 + 1;
+        room.handle(
+            1,
+            Request::Upload {
+                peer: Some("User2".into()),
+                name: "demo.bin".into(),
+                size,
+                space: PUBLIC,
+                channel: 0,
+            },
+        )?;
+        let message = room.db.last_insert_rowid();
+        room.handle(
+            1,
+            Request::Part {
+                id: message,
+                offset: 0,
+                data: STANDARD.encode(vec![7; FILE_CHUNK]),
+            },
+        )?;
+        room.handle(
+            2,
+            Request::Download {
+                id: message,
+                offset: 0,
+            },
+        )?;
+        assert!(matches!(rx[2].drain().as_slice(), [Reply::FileError(_)]));
+        room.handle(
+            1,
+            Request::Part {
+                id: message,
+                offset: size - 1,
+                data: STANDARD.encode([8]),
+            },
+        )?;
+        assert!(
+            matches!(rx[2].drain().as_slice(),[Reply::Direct{post,..}] if post.id==message && post.file.as_ref().unwrap().size==size)
+        );
+        room.handle(
+            0,
+            Request::Download {
+                id: message,
+                offset: 0,
+            },
+        )?;
+        room.handle(0, Request::Delete(message))?;
+        assert!(matches!(
+            rx[0].drain().as_slice(),
+            [Reply::FileError(_), Reply::Notice(_)]
+        ));
+        room.handle(
+            2,
+            Request::Download {
+                id: message,
+                offset: size - 1,
+            },
+        )?;
+        assert!(matches!(rx[2].drain().as_slice(),[Reply::Data{data,..}] if data=="CA=="));
+        room.handle(1, Request::Delete(message))?;
+        assert!(matches!(rx[2].drain().as_slice(),[Reply::Deleted(n)] if *n==message));
+        assert_eq!(
+            room.db
+                .query_row("SELECT count(*) FROM message_parts", [], |r| r
+                    .get::<_, i64>(0))?,
+            0
+        );
+        Ok(())
+    }
+}

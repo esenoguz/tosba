@@ -16,6 +16,9 @@ fn main() -> anyhow::Result<()> {
         env!("CARGO_PKG_VERSION"),
         "\0"
     ));
+    let Some(_instance) = ui::instance::acquire()? else {
+        return Ok(());
+    };
     if crate::upgrade::startup() {
         return Ok(());
     }

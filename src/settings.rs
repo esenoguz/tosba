@@ -27,6 +27,11 @@ pub struct Settings {
     pub remember: bool,
     pub startup: bool,
     pub tray: bool,
+    pub minimize_on_close: bool,
+    pub crew: bool,
+    pub crew_chat: bool,
+    pub crew_names: bool,
+    pub crew_fullscreen: bool,
     pub overlay: bool,
     pub overlay_speakers: bool,
     pub overlay_names: bool,
@@ -57,6 +62,11 @@ impl Default for Settings {
             remember: false,
             startup: false,
             tray: true,
+            minimize_on_close: true,
+            crew: true,
+            crew_chat: true,
+            crew_names: true,
+            crew_fullscreen: true,
             overlay: false,
             overlay_speakers: false,
             overlay_names: true,
@@ -295,7 +305,10 @@ mod tests {
     fn load_missing_and_out_of_range_preferences() {
         let mut s: Settings = serde_json::from_str(r#"{"fps":0,"input_volume":501}"#).unwrap();
         s.normalize();
-        assert!(s.tray && !s.remember && !s.startup);
+        assert!(s.tray && s.minimize_on_close && !s.remember && !s.startup);
+        s.minimize_on_close = false;
+        let stored: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert!(!stored.minimize_on_close && stored.tray);
         assert_eq!(
             (s.resolution, s.fps, s.quality, s.input_volume),
             (720, 5, 68, 200)

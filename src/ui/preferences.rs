@@ -5,33 +5,28 @@ use dropdown::Dropdown;
 use settings::Settings;
 use std::time::Instant;
 const CORNERS: [&str; 4] = ["Sol üst", "Sağ üst", "Sol alt", "Sağ alt"];
-const COLLECTIONS: [&str; 7] = [
-    "Maskotlar",
-    "Low Poly",
-    "Piksel",
-    "Siber",
-    "Low Poly 2",
-    "Anime 1",
-    "Anime 2",
+pub(super) const SKINS: [&str; 10] = [
+    "Neon",
+    "Buz",
+    "Poyraz",
+    "Gölge",
+    "Misket",
+    "Ayaz",
+    "Kıvılcım",
+    "Yonca",
+    "Çark",
+    "Lila",
 ];
-const RANGES: [std::ops::Range<usize>; COLLECTIONS.len()] = [
-    0..25,
-    25..50,
-    50..75,
-    75..100,
-    100..130,
-    130..155,
-    155..super::photos::COUNT,
-];
-const GALLERY: usize = 6;
-const SECTIONS: [(&str, &str); 7] = [
+const CHARACTER_TAB: usize = 7;
+const SECTIONS: [(&str, &str); 8] = [
     ("Hesabım", "\u{e77b}"),
     ("Ses ve mikrofon", "\u{e720}"),
     ("Ekran paylaşımı", "\u{e7f4}"),
     ("Bağlantı", "\u{e701}"),
     ("Oyun içi katman", "\u{e7fc}"),
     ("Profil fotoğrafı", "\u{e722}"),
-    ("Avatarlar", "\u{e91b}"),
+    ("Masaüstü ekibi", "\u{e716}"),
+    ("Karakterim", "\u{e8d4}"),
 ];
 #[derive(Copy, Clone, PartialEq, Eq)]
 enum Key {
@@ -41,6 +36,7 @@ enum Key {
     Remember,
     Startup,
     Tray,
+    CloseMinimize,
     Input,
     Output,
     InVol,
@@ -56,6 +52,12 @@ enum Key {
     Fps,
     Quality,
     Server,
+    Crew,
+    CrewChat,
+    LocateCrew,
+    Character(u8),
+    CrewNames,
+    CrewFullscreen,
     Overlay,
     SpeakersOnly,
     ShowNames,
@@ -65,8 +67,6 @@ enum Key {
     OverlayBind,
     PickPhoto,
     RemovePhoto,
-    Collection(usize),
-    Gamer(usize),
 }
 use Key::*;
 impl Key {
@@ -91,9 +91,9 @@ pub(super) struct Prefs {
     dropdown: Option<Dropdown>,
     profile: Option<String>,
     photo: Option<String>,
-    collection: usize,
-    thumbnails: Vec<String>,
-    selected_avatar: Option<usize>,
+    initial_skin: Option<u8>,
+    skin: Option<u8>,
+    step: usize,
     original: String,
     error: String,
     last: Instant,
@@ -123,6 +123,10 @@ fn key_name(key: u32) -> String {
     format!("Tuş {key}")
 }
 impl Prefs {
+    fn changed_skin(&self) -> Option<u8> {
+        self.skin.filter(|&id| Some(id) != self.initial_skin)
+    }
+
     fn sections(&self) -> usize {
         if self.profile.is_some() {
             SECTIONS.len()
@@ -158,12 +162,6 @@ impl Prefs {
     }
     pub(super) unsafe fn paint(&mut self, dc: HDC, f: &Fonts, w: i32, h: i32) {
         self.hits.clear();
-        // Keep images for the visible collection only. Mouse hover repaints
-        // the preferences pane frequently, even while a call is active.
-        if self.tab == GALLERY && self.thumbnails.is_empty() {
-            let range = RANGES[self.collection].clone();
-            self.thumbnails.extend(range.map(super::photos::gamer));
-        }
         let (side, x, y, b) = metrics(w, h);
         let l = side - 202;
         let half = (b - 20) / 2;
@@ -338,10 +336,22 @@ impl Prefs {
                     b,
                     s.startup,
                 );
-                toggle(Tray, "Sistem tepsisine küçült", x, 345, b, s.tray);
+                toggle(Tray, "Sistem tepsisine küçült", x, 332, b, s.tray);
+                toggle(
+                    CloseMinimize,
+                    "× düğmesiyle küçült",
+                    x,
+                    376,
+                    b,
+                    s.minimize_on_close,
+                );
                 hint(
-                    "Küçültünce sesli görüşmen sürer. Pencereyi × ile kapatırsan Tosba kapanır.",
-                    387,
+                    if s.minimize_on_close {
+                        "Tamamen çıkmak için Alt+F4 veya tepsi menüsünden Çıkış."
+                    } else {
+                        "× düğmesi Tosba’yı kapatır ve görüşmeyi sonlandırır."
+                    },
+                    416,
                 );
             }
             1 => {
@@ -649,99 +659,178 @@ impl Prefs {
                     355,
                 );
             }
-            GALLERY => {
-                let count = rect(x + 101, y + 23, 42, 23);
-                panel(dc, count, LINE, 11);
+            6 => {
+                panel(dc, rect(x, y + 72, b, 96), rgb(0x1e1f22), 10);
+                for (column, (id, pose)) in [(0, 1), (1, 4), (3, 0), (6, 2), (8, 4)]
+                    .into_iter()
+                    .enumerate()
+                {
+                    let cx = x + (2 * column as i32 + 1) * b / 10;
+                    super::crew::portrait(dc, id, pose, cx - 32, y + 87, 64, 0x1e1f22);
+                }
+                panel(dc, rect(x + 12, y + 151, b - 24, 2), LINE, 0);
+                toggle(
+                    Crew,
+                    "Sesli sohbette karakterleri göster",
+                    x,
+                    181,
+                    b,
+                    s.crew,
+                );
+                toggle(
+                    CrewNames,
+                    "Kullanıcı adlarını göster",
+                    x,
+                    226,
+                    b,
+                    s.crew_names,
+                );
+                toggle(
+                    CrewChat,
+                    "Mesajları 3 saniye balonda göster",
+                    x,
+                    271,
+                    b,
+                    s.crew_chat,
+                );
+                toggle(
+                    CrewFullscreen,
+                    "Tam ekran uygulamalarda gizle",
+                    x,
+                    316,
+                    b,
+                    s.crew_fullscreen,
+                );
+                let locate = rect(x, y + 370, 174, 36);
+                hits.borrow_mut().push((LocateCrew, locate));
+                panel(
+                    dc,
+                    locate,
+                    if hot == Some(LocateCrew) {
+                        BRAND
+                    } else {
+                        FIELD
+                    },
+                    7,
+                );
+                draw(
+                    dc,
+                    f.strong,
+                    TEXT,
+                    "Karakterimi göster",
+                    locate,
+                    LINE_TEXT | DT_CENTER,
+                );
                 draw(
                     dc,
                     f.small,
+                    MUTED,
+                    "Sesli kanala girmeden 8 saniye dene.",
+                    rect(x + 188, y + 370, b - 188, 36),
+                    DT_WORDBREAK | DT_VCENTER,
+                );
+            }
+            CHARACTER_TAB => {
+                let top = y + 74;
+                panel(dc, rect(x, top, b, 92), DEEP, 10);
+                let preview = rect(x + b - 166, top + 27, 150, 38);
+                hits.borrow_mut().push((LocateCrew, preview));
+                panel(
+                    dc,
+                    preview,
+                    if hot == Some(LocateCrew) { LINE } else { FIELD },
+                    6,
+                );
+                draw(
+                    dc,
+                    f.strong,
                     TEXT,
-                    &super::photos::COUNT.to_string(),
-                    count,
+                    "Masaüstünde dene",
+                    preview,
                     LINE_TEXT | DT_CENTER,
                 );
-                let header = y + 72;
-                panel(dc, rect(x, header, b, 40), DEEP, 8);
-                for (index, label) in COLLECTIONS.iter().enumerate() {
-                    let key = Collection(index);
-                    let section = (b - 6) / COLLECTIONS.len() as i32;
-                    let r = rect(x + 3 + index as i32 * section, header + 3, section, 34);
-                    let active = self.collection == index;
-                    hits.borrow_mut().push((key, r));
-                    if active || hot == Some(key) {
-                        panel(dc, r, if active { BRAND } else { FIELD }, 6);
-                    }
-                    let color = if active || hot == Some(key) {
-                        TEXT
+                if let Some(id) = self.skin {
+                    let pose = [0, 1, 2, 3][self.step % 4];
+                    super::crew::portrait(dc, id as usize, pose, x + 10, top + 6, 80, 0x1e1f22);
+                    let caption = if Some(id) != self.initial_skin {
+                        "YENİ SEÇİM"
                     } else {
-                        MUTED
+                        "KARAKTERİN"
                     };
-                    let label = if section < 94 {
-                        match index {
-                            0 => "Maskot",
-                            1 => "Poly 1",
-                            4 => "Poly 2",
-                            _ => *label,
-                        }
-                    } else {
-                        *label
-                    };
-                    let font = if section < 94 { f.small } else { f.strong };
-                    draw(dc, font, color, label, r, LINE_TEXT | DT_CENTER);
-                    if !active
-                        && self
-                            .selected_avatar
-                            .is_some_and(|id| RANGES[index].contains(&id))
-                    {
-                        panel(
-                            dc,
-                            rect(r.left + section / 2 - 6, r.bottom - 5, 12, 3),
-                            MINT,
-                            3,
-                        );
-                    }
+                    txt(f.small, MUTED, caption, x + 102, top + 19, b - 278, 22);
+                    txt(
+                        f.heading,
+                        TEXT,
+                        SKINS[id as usize],
+                        x + 102,
+                        top + 40,
+                        b - 278,
+                        30,
+                    );
+                } else {
+                    txt(
+                        f.heading,
+                        TEXT,
+                        "Karakterini seç",
+                        x + 18,
+                        top + 18,
+                        b - 192,
+                        29,
+                    );
+                    txt(
+                        f.small,
+                        MUTED,
+                        "Şu anda otomatik seçiliyor.",
+                        x + 18,
+                        top + 48,
+                        b - 192,
+                        24,
+                    );
                 }
-                let top = header + 52;
-                let row = ((h - top - 76) / 5).min(98);
-                let columns = self.thumbnails.len().div_ceil(5) as i32;
-                let column = b / columns;
-                let size = (row - 16).min(column - 16).clamp(24, 76);
-                for (offset, photo) in self.thumbnails.iter().enumerate() {
-                    let index = RANGES[self.collection].start + offset;
-                    let key = Gamer(index);
-                    let active = self.selected_avatar == Some(index);
-                    let cx = x + (offset as i32 % columns) * column + column / 2;
-                    let cy = top + (offset as i32 / columns) * row + row / 2;
-                    let tile = rect(cx - column / 2 + 3, cy - row / 2 + 2, column - 6, row - 4);
+                let grid = top + 108;
+                let col = (b + 8) / 5;
+                let row = ((h - grid - 70) / 2).min(164);
+                let size = (col - 20).min(row - 46).clamp(40, 112);
+                for (idx, name) in SKINS.iter().enumerate() {
+                    let key = Character(idx as u8);
+                    let active = self.skin == Some(idx as u8);
+                    let hover = hot == Some(key);
+                    let left = x + idx as i32 % 5 * col;
+                    let upper = grid + idx as i32 / 5 * row;
+                    let tile = rect(left, upper, col - 8, row - 8);
                     hits.borrow_mut().push((key, tile));
                     let bg = if active {
-                        rgb(0x393d62)
-                    } else if hot == Some(key) {
-                        LINE
+                        0x353857
+                    } else if hover {
+                        0x404249
                     } else {
-                        PANEL
+                        0x26272c
                     };
-                    panel(dc, tile, bg, 8);
-                    let left = cx - size / 2;
-                    let upper = cy - size / 2;
-                    if active || hot == Some(key) {
-                        let ring = rect(left - 4, upper - 4, size + 8, size + 8);
+                    if active || hover {
+                        panel(dc, tile, if active { rgb(0x909bff) } else { MUTED }, 9);
                         panel(
                             dc,
-                            ring,
-                            if active { rgb(0x939dff) } else { MUTED },
-                            size / 2 + 4,
+                            rect(left + 2, upper + 2, col - 12, row - 12),
+                            rgb(bg),
+                            7,
                         );
-                        panel(
-                            dc,
-                            rect(left - 2, upper - 2, size + 4, size + 4),
-                            DEEP,
-                            size / 2 + 2,
-                        );
+                    } else {
+                        panel(dc, tile, rgb(bg), 9);
                     }
-                    super::photos::preview(dc, photo, left, upper, size);
+                    let px = (tile.left + tile.right - size) / 2;
+                    let py = (tile.top + tile.bottom - 26 - size) / 2;
+                    let pose = if hover { self.step % 4 } else { 0 };
+                    super::crew::portrait(dc, idx, pose, px, py, size, bg);
+                    draw(
+                        dc,
+                        f.strong,
+                        if active || hover { TEXT } else { MUTED },
+                        name,
+                        rect(left + 3, tile.bottom - 30, col - 14, 25),
+                        LINE_TEXT | DT_CENTER,
+                    );
                     if active {
-                        let check = rect(left + size - 14, upper + size - 15, 19, 19);
+                        let check = rect(tile.right - 25, upper + 5, 20, 20);
                         panel(dc, check, BRAND, 10);
                         draw(
                             dc,
@@ -769,25 +858,17 @@ impl Prefs {
             6,
         );
         draw(dc, f.strong, TEXT, "Kaydet", save, LINE_TEXT | DT_CENTER);
-        let mut hint = "Esc ile kaydetmeden çık".to_owned();
-        if self.tab == GALLERY {
-            hint = if let Some(id) = self.selected_avatar {
-                let page = RANGES.iter().position(|r| r.contains(&id)).unwrap();
-                format!(
-                    "Seçimin   •   {} {:02}",
-                    COLLECTIONS[page],
-                    id - RANGES[page].start + 1
-                )
-            } else {
-                "Bir avatar seçip Kaydet’e tıkla.".into()
-            };
-        }
+        let hint = if self.tab == CHARACTER_TAB {
+            "Kaydettiğinde arkadaşların da bu karakteri görür."
+        } else {
+            "Esc ile kaydetmeden çık"
+        };
         draw(
             dc,
             f.small,
             if self.error.is_empty() { MUTED } else { RED },
             if self.error.is_empty() {
-                &hint
+                hint
             } else {
                 &self.error
             },
@@ -816,6 +897,12 @@ impl Ui {
             .clone()
             .unwrap_or_else(|| original.clone());
         SetWindowTextW(self.child(NAME), wide(&data.name).as_ptr());
+        let skin = self
+            .state
+            .borrow()
+            .own()
+            .and_then(|m| m.skin)
+            .filter(|&id| (id as usize) < SKINS.len());
         *self.prefs.borrow_mut() = Some(Prefs {
             data,
             tab: 0,
@@ -827,9 +914,9 @@ impl Ui {
             dropdown: None,
             profile: self.state.borrow().me.clone(),
             photo: None,
-            collection: 0,
-            thumbnails: Vec::new(),
-            selected_avatar: None,
+            skin,
+            initial_skin: skin,
+            step: 0,
             original,
             error: String::new(),
             last: Instant::now(),
@@ -870,8 +957,10 @@ impl Ui {
                 self.layout();
                 return;
             }
-            if p.photo.is_some() && (current.is_none() || p.profile != current) {
-                self.status("Fotoğrafı değiştirmek için yeniden giriş yap.");
+            let skin = p.changed_skin();
+            if (p.photo.is_some() || skin.is_some()) && (current.is_none() || p.profile != current)
+            {
+                self.status("Profilini değiştirmek için yeniden giriş yap.");
                 self.layout();
                 return;
             }
@@ -886,10 +975,16 @@ impl Ui {
                     self.status("Fotoğraf gönderilemedi. Bağlantı kapandı.");
                 }
             }
+            if let Some(id) = skin {
+                if self.bridge.actions.send(Action::Skin(id)).is_err() {
+                    self.status("Karakter kaydedilemedi. Bağlantı kapandı.");
+                }
+            }
             if reconnect {
                 let _ = self.bridge.actions.send(Action::Reconnect(name.clone()));
             }
         }
+        self.crew.borrow_mut().cancel_trial();
         SetWindowTextW(self.child(NAME), wide(&name).as_ptr());
         self.layout();
         SetFocus(self.child(if current.is_some() {
@@ -931,9 +1026,6 @@ impl Ui {
                 p.tab = t;
                 p.hits.clear();
                 p.hot = None;
-                if t != GALLERY {
-                    p.thumbnails.clear();
-                }
             }
             Test if !testing => match live::test(s) {
                 Ok(t) => p.test = Some(t),
@@ -949,30 +1041,35 @@ impl Ui {
             Remember => s.remember = !s.remember,
             Startup => s.startup = !s.startup,
             Tray => s.tray = !s.tray,
+            CloseMinimize => s.minimize_on_close = !s.minimize_on_close,
             Server => s.server_only = !s.server_only,
             Ptt => s.ptt = !s.ptt,
+            LocateCrew => {
+                let mut crew = self.crew.borrow_mut();
+                if let Some(id) = p.skin {
+                    crew.try_skin(id);
+                } else {
+                    crew.locate();
+                }
+            }
+            Character(id) => {
+                p.skin = Some(id);
+                p.step = 0;
+            }
+            Crew => s.crew = !s.crew,
+            CrewNames => s.crew_names = !s.crew_names,
+            CrewChat => s.crew_chat = !s.crew_chat,
+            CrewFullscreen => s.crew_fullscreen = !s.crew_fullscreen,
             Overlay => s.overlay = !s.overlay,
             SpeakersOnly => s.overlay_speakers = !s.overlay_speakers,
             ShowNames => s.overlay_names = !s.overlay_names,
             PickPhoto => {
                 if selected.is_some() {
                     p.photo = selected;
-                    p.selected_avatar = None;
                 }
             }
             RemovePhoto => {
                 p.photo = Some(String::new());
-                p.selected_avatar = None;
-            }
-            Collection(index) if index != p.collection => {
-                p.collection = index;
-                p.thumbnails.clear();
-                p.hits.clear();
-                p.hot = None;
-            }
-            Gamer(index) => {
-                p.photo = Some(super::photos::gamer(index));
-                p.selected_avatar = Some(index);
             }
             Bind | OverlayBind => p.capture = Some(k),
             _ if k.range().is_some() => {
@@ -1018,7 +1115,7 @@ impl Ui {
         };
         let dpi = self.dpi.get();
         let x = (lp as i16 as i32) * 96 / dpi;
-        let y = ((lp >> 16) as i16 as i32) * 96 / dpi - TITLE;
+        let y = ((lp >> 16) as i16 as i32) * 96 / dpi - MODAL_INSET;
         let key = p.hit(x, y);
         if let Some(menu) = p.dropdown.as_mut() {
             match msg {
@@ -1137,6 +1234,14 @@ impl Ui {
     pub(super) unsafe fn preference_tick(&self) {
         let mut guard = self.prefs.borrow_mut();
         let Some(p) = guard.as_mut() else { return };
+        if p.tab == CHARACTER_TAB
+            && matches!(p.hot, Some(Character(_)))
+            && p.last.elapsed().as_millis() >= 145
+        {
+            p.step = (p.step + 1) % 4;
+            p.last = Instant::now();
+            InvalidateRect(self.hwnd, null(), 0);
+        }
         if p.test.is_some() || (p.tab == 3 && p.last.elapsed().as_millis() >= 1000) {
             if let Some(e) = p.test.as_ref().and_then(|t| t.error()) {
                 p.error = e;
@@ -1157,6 +1262,7 @@ impl Ui {
         );
         SetWindowTextW(self.child(NAME), w!("SesFormTest"));
         SetWindowTextW(self.child(PASSWORD), w!("form-test-01234"));
+        self.check_eye()?;
         SetWindowTextW(self.child(CONFIRM), w!("form-test-55555"));
         self.submit(JOIN);
         ensure!(
@@ -1193,15 +1299,16 @@ impl Ui {
             canvas(dc, 96);
             for i in 0..SECTIONS.len() {
                 self.activate(Tab(i), 0);
-                if i == GALLERY {
-                    self.activate(Collection(5), 0);
-                    self.activate(Gamer(130), 0);
-                }
                 let mut guard = self.prefs.borrow_mut();
                 let p = guard.as_mut().unwrap();
                 p.data = Settings::default();
                 if i == 4 {
                     p.data.overlay = true;
+                }
+                if i == CHARACTER_TAB {
+                    p.initial_skin = Some(6);
+                    p.skin = Some(6);
+                    ensure!(p.changed_skin().is_none(), "unchanged character");
                 }
                 panel(dc, rect(0, 0, w, h), BG, 0);
                 p.paint(dc, &Fonts::new(96), w, h);
@@ -1227,7 +1334,7 @@ impl Ui {
                     p.paint(dc, &Fonts::new(96), w, h);
                     GdiFlush();
                     std::fs::write(
-                        format!("target/ses-settings-{w}-7.raw"),
+                        format!("target/ses-settings-{w}-dropdown.raw"),
                         std::slice::from_raw_parts(bits as *const u8, (w * h * 4) as usize),
                     )?;
                     p.dropdown.take().unwrap().apply(&mut p.data);
@@ -1250,48 +1357,139 @@ impl Ui {
                     ensure!(p.photo.as_deref() == Some(""), "photo removal");
                     p.paint(dc, &Fonts::new(96), w, h);
                     p.photo = None;
-                } else if i == GALLERY {
-                    drop(guard);
-                    for page in 0..COLLECTIONS.len() {
-                        self.activate(Collection(page), 0);
-                        let mut guard = self.prefs.borrow_mut();
-                        let p = guard.as_mut().unwrap();
-                        p.paint(dc, &Fonts::new(96), w, h);
-                        ensure!(p.thumbnails.len() == RANGES[page].len(), "avatar count");
-                        for index in RANGES[page].clone() {
-                            let (_, r) = p
-                                .hits
-                                .iter()
-                                .find(|(key, _)| *key == Gamer(index))
-                                .context("missing gallery tile")?;
-                            ensure!(r.bottom < h - 61 && r.right <= w, "gallery bounds");
-                            ensure!(
-                                p.hit((r.left + r.right) / 2, (r.top + r.bottom) / 2)
-                                    == Some(Gamer(index)),
-                                "gallery hit"
-                            );
-                        }
-                        drop(guard);
-                        let index = RANGES[page].end - 1;
-                        self.activate(Gamer(index), 0);
-                        let guard = self.prefs.borrow();
-                        let p = guard.as_ref().unwrap();
-                        ensure!(p.selected_avatar == Some(index), "gallery selection");
-                        ensure!(
-                            p.photo == Some(super::photos::gamer(index)),
-                            "gallery photo draft"
-                        );
+                } else if i == 6 {
+                    ensure!(
+                        p.hits.iter().any(|(k, _)| *k == LocateCrew),
+                        "missing desktop preview"
+                    );
+                } else if i == CHARACTER_TAB {
+                    ensure!(
+                        p.hits.iter().any(|(k, _)| *k == LocateCrew),
+                        "missing character trial"
+                    );
+                    for id in 0..SKINS.len() as u8 {
+                        let (_, r) = p
+                            .hits
+                            .iter()
+                            .find(|(key, _)| *key == Character(id))
+                            .context("missing character")?;
+                        ensure!(r.bottom < h - 61, "character overlaps save area");
                     }
+                    drop(guard);
+                    self.activate(Character(9), 0);
+                    ensure!(
+                        self.prefs.borrow().as_ref().unwrap().changed_skin() == Some(9),
+                        "character draft"
+                    );
+                    self.activate(Character(6), 0);
+                    ensure!(
+                        self.prefs
+                            .borrow()
+                            .as_ref()
+                            .unwrap()
+                            .changed_skin()
+                            .is_none(),
+                        "character reverted"
+                    );
                 }
             }
+            let mut first = State {
+                me: Some("Deniz".into()),
+                welcome: Some(Default::default()),
+                active: 1,
+                ..State::default()
+            };
+            first.members.push(Member {
+                name: "Deniz".into(),
+                voice: false,
+                voice_channel: -1,
+                voice_since: 0,
+                muted: false,
+                speaking: false,
+                sharing: false,
+                skin: None,
+                path: None,
+            });
+            first.spaces.push(crate::wire::Space {
+                id: 1,
+                name: "Tosba".into(),
+            });
+            panel(dc, rect(0, 0, w, h), BG, 0);
+            let fonts = Fonts::new(96);
+            self.room(dc, &fonts, &mut first, w, h);
+            let mode = Chrome::Room {
+                side: first.side(),
+                dm: false,
+            };
+            for id in WIN_MIN..=WIN_CLOSE {
+                let saved = SaveDC(dc);
+                let b = mode.bounds(w, id);
+                SetViewportOrgEx(dc, b.left, b.top, null_mut());
+                self.caption_button(
+                    dc,
+                    &fonts,
+                    mode,
+                    id,
+                    rect(0, 0, b.right - b.left, b.bottom - b.top),
+                    false,
+                    false,
+                );
+                RestoreDC(dc, saved);
+            }
+            GdiFlush();
+            std::fs::write(
+                format!("target/welcome-{w}.raw"),
+                std::slice::from_raw_parts(bits as *const u8, (w * h * 4) as usize),
+            )?;
+            first.welcome = None;
+            for (id, name, text) in [
+                (1, "Deniz", "deneme"),
+                (2, "Deniz", "selam"),
+                (3, "Ada", "Merhaba!"),
+                (4, "Deniz", "Nasılsın?"),
+            ] {
+                first.append_message(Post {
+                    id,
+                    name: name.into(),
+                    text: text.into(),
+                    file: None,
+                });
+            }
+            first.hovered = Hover::Post(2);
+            panel(dc, rect(0, 0, w, h), BG, 0);
+            self.room(dc, &fonts, &mut first, w, h);
+            ensure!(
+                first
+                    .messages
+                    .iter()
+                    .map(|m| m.grouped)
+                    .eq([false, true, false, false])
+            );
+            ensure!(
+                first.hit_rows.len() == 4 && first.hit_rows[0].1.bottom == first.hit_rows[1].1.top
+            );
+            GdiFlush();
+            std::fs::write(
+                format!("target/chat-{w}.raw"),
+                std::slice::from_raw_parts(bits as *const u8, (w * h * 4) as usize),
+            )?;
+            first.messages.remove(2);
+            first.dm = true;
+            self.history(dc, &fonts, &mut first, rect(0, 0, w, h));
+            ensure!(first.messages[2].grouped);
+            first.messages.pop_front();
+            self.history(dc, &fonts, &mut first, rect(0, 0, w, h));
+            ensure!(!first.messages[0].grouped);
             SelectObject(dc, old);
             DeleteObject(img);
             DeleteDC(dc);
         }
         self.activate(Tray, 0);
+        self.activate(CloseMinimize, 0);
         self.finish_preferences(false);
         ensure!(self.prefs.borrow().is_none(), "cancel");
         self.check_spaces()?;
+        self.check_social()?;
         Ok(())
     }
 }

@@ -246,11 +246,19 @@ impl Ui {
         if self.in_tray.replace(false) {
             self.tray_icon(NIM_DELETE);
         }
-        ShowWindow(self.hwnd, SW_RESTORE);
+        if IsIconic(self.hwnd) != 0 {
+            ShowWindow(self.hwnd, SW_RESTORE);
+        } else if IsWindowVisible(self.hwnd) == 0 {
+            ShowWindow(self.hwnd, SW_SHOW);
+        }
         SetForegroundWindow(self.hwnd);
     }
     pub(super) unsafe fn tray_event(&self, msg: u32, wp: WPARAM, lp: LPARAM) -> bool {
         match msg {
+            instance::ACTIVATE => {
+                self.restore();
+                return true;
+            }
             WM_SIZE
                 if wp == SIZE_MINIMIZED as usize && settings::get().tray && !self.in_tray.get() =>
             {
