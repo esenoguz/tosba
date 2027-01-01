@@ -514,7 +514,7 @@ impl Ui {
                 }
                 avatar(dc, f, &m.name, x, top, 32);
                 panel(dc, rect(x + 20, top + 20, 14, 14), PANEL, 7);
-                panel(dc, rect(x + 23, top + 23, 8, 8), MINT, 4);
+                panel(dc, rect(x + 23, top + 23, 8, 8), m.presence.color(), 4);
                 let detail = match m.path {
                     Some(VoicePath::Direct) => "P2P · Doğrudan",
                     Some(VoicePath::Turn) => "TURN · Sunucu",
@@ -522,7 +522,7 @@ impl Ui {
                     Some(VoicePath::Checking) => "Bağlanıyor…",
                     None if m.sharing => "Yayında",
                     None if m.voice_channel >= 0 => s.channel(m.voice_channel, true),
-                    _ => "",
+                    _ => m.presence.label(),
                 };
                 draw(
                     dc,

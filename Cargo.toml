@@ -1,6 +1,6 @@
 [package]
 name = "tosba"
-version = "0.12.5"
+version = "0.12.7"
 edition = "2024"
 publish = false
 include = ["src/**/*.rs", "src/server.der", "src/update-key.der", "src/crew.bgra","src/poses.bgra", "src/voices.bgra", "src/tosba.ico", "build.rs", "Cargo.toml", "Cargo.lock"]
@@ -31,6 +31,7 @@ hound = "3.5"
 nnnoiseless = { version = "0.5", default-features = false }
 ropus = "0.14"
 sonora = "0.3"
+png = "0.18"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 argon2 = "0.5.3"

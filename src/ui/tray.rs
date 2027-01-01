@@ -242,10 +242,13 @@ impl Ui {
         data.szTip[..tip.len()].copy_from_slice(&tip);
         Shell_NotifyIconW(command, &data) != 0
     }
-    unsafe fn restore(&self) {
-        if self.in_tray.replace(false) {
-            self.tray_icon(NIM_DELETE);
+    pub(super) unsafe fn ensure_tray(&self) -> bool {
+        if !self.in_tray.get() {
+            self.in_tray.set(self.tray_icon(NIM_ADD));
         }
+        self.in_tray.get()
+    }
+    unsafe fn restore(&self) {
         if IsIconic(self.hwnd) != 0 {
             ShowWindow(self.hwnd, SW_RESTORE);
         } else if IsWindowVisible(self.hwnd) == 0 {
@@ -259,11 +262,8 @@ impl Ui {
                 self.restore();
                 return true;
             }
-            WM_SIZE
-                if wp == SIZE_MINIMIZED as usize && settings::get().tray && !self.in_tray.get() =>
-            {
-                if self.tray_icon(NIM_ADD) {
-                    self.in_tray.set(true);
+            WM_SIZE if wp == SIZE_MINIMIZED as usize && settings::get().tray => {
+                if self.ensure_tray() {
                     if let Some(p) = self.prefs.borrow_mut().as_mut() {
                         p.test = None;
                     }
@@ -309,8 +309,9 @@ impl Ui {
                 }
                 return true;
             }
-            _ if msg == self.taskbar_created && msg != 0 && self.in_tray.get() => {
-                if !self.tray_icon(NIM_ADD) {
+            _ if msg == self.taskbar_created && msg != 0 => {
+                self.in_tray.set(false);
+                if !self.ensure_tray() && IsWindowVisible(self.hwnd) == 0 {
                     self.restore();
                 }
             }

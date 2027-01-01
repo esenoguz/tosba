@@ -32,6 +32,7 @@ pub struct Settings {
     pub crew_chat: bool,
     pub crew_names: bool,
     pub crew_fullscreen: bool,
+    pub crew_key: u32,
     pub overlay: bool,
     pub overlay_speakers: bool,
     pub overlay_names: bool,
@@ -67,6 +68,7 @@ impl Default for Settings {
             crew_chat: true,
             crew_names: true,
             crew_fullscreen: true,
+            crew_key: 0x77, // F8
             overlay: false,
             overlay_speakers: false,
             overlay_names: true,
@@ -99,6 +101,9 @@ impl Settings {
         self.sensitivity = self.sensitivity.min(100);
         if !(1..=254).contains(&self.ptt_key) {
             self.ptt_key = b'V' as u32;
+        }
+        if !(1..=254).contains(&self.crew_key) {
+            self.crew_key = 0x77;
         }
         if !(1..=254).contains(&self.overlay_key) {
             self.overlay_key = 0x78;

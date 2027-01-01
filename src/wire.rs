@@ -10,6 +10,8 @@ pub const HEADER: usize = 11;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct User {
+    #[serde(default)]
+    pub presence: Presence,
     pub id: u8,
     pub session: u64,
     pub name: String,
@@ -38,6 +40,7 @@ pub struct Channel {
 
 #[derive(Serialize, Deserialize)]
 pub enum Request {
+    SetPresence(Presence),
     Admin,
     RenameSpace(String),
     SetRole {
@@ -224,6 +227,14 @@ pub fn mentions(body: &str, me: &str) -> bool {
     })
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Presence {
+    #[default]
+    Online,
+    Away,
+    Busy,
+    Gaming,
+}
 pub const FILE_LIMIT: u64 = 20 * 1024 * 1024;
 pub const FILE_CHUNK: usize = 192 * 1024;
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

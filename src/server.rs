@@ -222,6 +222,7 @@ impl Room {
             _ => {
                 let u = &mut self.members.get_mut(&id).unwrap().user;
                 match req {
+                    Request::SetPresence(value) => u.presence = value,
                     Request::Mute(b) => u.muted = b,
                     Request::Watch(b) => u.watching = b,
                     Request::Share(b) => {
@@ -563,6 +564,7 @@ fn crew_expressions_are_ephemeral_scoped_and_rate_limited() -> Result<()> {
                     skin: None,
                     voice: id != 3,
                     voice_channel: if id == 3 { -1 } else { 0 },
+                    presence: Default::default(),
                     voice_since: 0,
                     muted: false,
                     sharing: false,
@@ -771,6 +773,7 @@ fn join(
         skin,
         voice: false,
         voice_channel: -1,
+        presence: Default::default(),
         voice_since: 0,
         muted: false,
         sharing: false,

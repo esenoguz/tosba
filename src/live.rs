@@ -15,6 +15,7 @@ use sonora::{AudioProcessing, Config, StreamConfig as AudioConfig};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
 
 mod loudness;
+mod rate;
 use loudness::Loudness;
 
 const RATE: u32 = 48_000;
@@ -170,13 +171,15 @@ fn open_stream(
         crate::device::selected(playback.is_none(), name)?
     };
     ensure!(
-        format.sample_rate().0 == RATE,
-        "Windows ses ayarlarında {} aygıtını 48000 Hz olarak seçin",
+        (8000..=384000).contains(&format.sample_rate().0) && format.channels() > 0,
+        "{} için desteklenmeyen ses hızı veya kanal sayısı",
         device.name()?
     );
     let config = format.config();
     match format.sample_format() {
         SampleFormat::F32 => stream::<f32>(device, config, events, playback),
+        SampleFormat::F64 => stream::<f64>(device, config, events, playback),
+        SampleFormat::U16 => stream::<u16>(device, config, events, playback),
         SampleFormat::I16 => stream::<i16>(device, config, events, playback),
         SampleFormat::I32 => stream::<i32>(device, config, events, playback),
         SampleFormat::I64 => stream::<i64>(device, config, events, playback),
@@ -196,6 +199,7 @@ where
     f32: FromSample<T>,
 {
     let channels = usize::from(config.channels);
+    let hz = config.sample_rate.0;
     let mut block = [0.0; FRAME];
     let mut cursor = 0;
     let failed = events.clone();
@@ -203,6 +207,8 @@ where
         let _ = failed.try_send(Event::Failed(error));
     };
     if let Some(audio) = playback {
+        let mut rate = rate::Rate::new(RATE, hz);
+        let latency = rate.delay();
         return Ok(device.build_output_stream(
             &config,
             move |data: &mut [T], info| {
@@ -212,20 +218,29 @@ where
                     .duration_since(&stamp.callback)
                     .unwrap_or_default();
                 for (i, frame) in data.chunks_exact_mut(channels).enumerate() {
-                    if cursor == 0 {
-                        block = audio.try_recv().unwrap_or([0.0; FRAME]);
-                        // Referans, eksik tamponlarda çalınan sessizliği de içerir.
-                        let offset = Duration::from_secs_f64(i as f64 / f64::from(RATE));
-                        let _ = events.try_send(Event::Render(block, delay + offset));
-                    }
-                    frame.fill(T::from_sample(block[cursor]));
-                    cursor = (cursor + 1) % FRAME;
+                    let sample = loop {
+                        if let Some(value) = rate.pop() {
+                            break value;
+                        }
+                        if cursor == 0 {
+                            block = audio.try_recv().unwrap_or([0.0; FRAME]);
+                            // Referans, eksik tamponlarda çalınan sessizliği de içerir.
+                            let offset =
+                                latency + Duration::from_secs_f64(i as f64 / f64::from(hz));
+                            let _ = events.try_send(Event::Render(block, delay + offset));
+                        }
+                        rate.push(block[cursor]);
+                        cursor = (cursor + 1) % FRAME;
+                    };
+                    frame.fill(T::from_sample(sample));
                 }
             },
             on_error,
             None,
         )?);
     }
+    let mut rate = rate::Rate::new(hz, RATE);
+    let latency = rate.delay();
     Ok(device.build_input_stream(
         &config,
         move |data: &[T], info| {
@@ -236,13 +251,16 @@ where
                 .unwrap_or_default();
             for (i, frame) in data.chunks_exact(channels).enumerate() {
                 let sum: f32 = frame.iter().copied().map(f32::from_sample).sum();
-                block[cursor] = (sum / channels as f32).clamp(-1.0, 1.0);
-                cursor += 1;
-                if cursor == FRAME {
-                    let end = Duration::from_secs_f64((i + 1) as f64 / f64::from(RATE));
-                    let age = (delay + Duration::from_millis(10)).saturating_sub(end);
-                    let _ = events.try_send(Event::Capture(block, age));
-                    cursor = 0;
+                rate.push((sum / channels as f32).clamp(-1.0, 1.0));
+                while let Some(value) = rate.pop() {
+                    block[cursor] = value;
+                    cursor += 1;
+                    if cursor == FRAME {
+                        let end = Duration::from_secs_f64((i + 1) as f64 / f64::from(hz));
+                        let age = (delay + latency + Duration::from_millis(10)).saturating_sub(end);
+                        let _ = events.try_send(Event::Capture(block, age));
+                        cursor = 0;
+                    }
                 }
             }
         },

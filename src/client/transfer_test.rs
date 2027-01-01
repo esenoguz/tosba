@@ -353,3 +353,40 @@ async fn whisper_live_scope() -> Result<()> {
     ensure!(matches!(reply(&mut c).await?, Reply::Inbox(_)));
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "Two disposable accounts on the configured server"]
+async fn live_presence_and_png() -> Result<()> {
+    let p = std::env::var("TOSBA_TEST_PREFIX")?;
+    let an = format!("{p}a");
+    let bn = format!("{p}b");
+    let mut a = account(&an).await?;
+    let mut b = account(&bn).await?;
+    a.send(json(&Request::SetPresence(crate::wire::Presence::Gaming)))
+        .await?;
+    until(&mut b,|r|matches!(r,Reply::Users(us) if us.iter().any(|u|u.name==an && u.presence==crate::wire::Presence::Gaming))).await?;
+    let mut bytes = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut bytes, 2, 2);
+        enc.set_color(png::ColorType::Rgb);
+        enc.write_header()?.write_image_data(&[70; 12])?;
+    }
+    run_transfer(&mut a, Transfer::image(bytes.clone(), Some(bn), 1, 0)?).await?;
+    let Reply::Direct { post, .. } =
+        until(&mut b, |r| matches!(r,Reply::Direct{peer,..} if peer==&an)).await?
+    else {
+        unreachable!()
+    };
+    let file = post.file.unwrap();
+    assert!(file.name.ends_with(".png"));
+    let tmp = Temp::new()?;
+    run_transfer(
+        &mut b,
+        Transfer::download(tmp.output(), post.id, file.size)?,
+    )
+    .await?;
+    assert_eq!(fs::read(tmp.output())?, bytes);
+    a.send(json(&Request::Delete(post.id))).await?;
+    until(&mut b, |r| matches!(r,Reply::Deleted(id) if *id==post.id)).await?;
+    Ok(())
+}

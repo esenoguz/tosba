@@ -1,7 +1,12 @@
 use crate::wire::{Post, Role};
 use std::sync::mpsc::{Receiver, Sender};
 
+pub enum UploadSource {
+    File(std::path::PathBuf),
+    Image(Vec<u8>),
+}
 pub enum Action {
+    SetPresence(crate::wire::Presence),
     Admin,
     RenameSpace(String),
     SetRole {
@@ -10,7 +15,7 @@ pub enum Action {
     },
     Delete(i64),
     Upload {
-        path: std::path::PathBuf,
+        source: UploadSource,
         peer: Option<String>,
         space: i64,
         channel: i64,
@@ -63,6 +68,7 @@ pub enum VoicePath {
 
 #[derive(Debug, Clone)]
 pub struct Member {
+    pub presence: crate::wire::Presence,
     pub path: Option<VoicePath>,
     pub name: String,
     pub skin: Option<u8>,

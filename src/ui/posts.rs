@@ -105,7 +105,7 @@ impl Ui {
                     .bridge
                     .actions
                     .send(Action::Upload {
-                        path,
+                        source: crate::model::UploadSource::File(path),
                         peer,
                         space,
                         channel,

@@ -345,6 +345,7 @@ impl Room {
                     }),
                     name: u.name.clone(),
                     skin: u.skin,
+                    presence: u.presence,
                     voice_since: u.voice_since,
                     voice: u.voice,
                     voice_channel: u.voice_channel,
@@ -553,12 +554,13 @@ impl Room {
             _ => {}
         }
         let cmd = match action {
+            Action::SetPresence(value) => Request::SetPresence(value),
             Action::Admin => Request::Admin,
             Action::RenameSpace(name) => Request::RenameSpace(name),
             Action::SetRole { name, role } => Request::SetRole { name, role },
             Action::Delete(id) => Request::Delete(id),
             Action::Upload {
-                path,
+                source,
                 peer,
                 space,
                 channel,
@@ -575,7 +577,14 @@ impl Room {
                     },
                     "Gönderilecek sohbet değişti. Dosyayı yeniden seç."
                 );
-                let (transfer, request) = Transfer::upload(path, peer, space, channel)?;
+                let (transfer, request) = match source {
+                    crate::model::UploadSource::File(path) => {
+                        Transfer::upload(path, peer, space, channel)?
+                    }
+                    crate::model::UploadSource::Image(bytes) => {
+                        Transfer::image(bytes, peer, space, channel)?
+                    }
+                };
                 self.transfer = Some(transfer);
                 self.emit(Event::Status("Dosya gönderiliyor…".into()));
                 request
@@ -1277,6 +1286,7 @@ mod tests {
             session: 1,
             name: format!("test{id}"),
             skin: Some(id),
+            presence: Default::default(),
             voice_since: 60000,
             voice: true,
             voice_channel: 0,

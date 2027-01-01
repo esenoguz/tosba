@@ -278,6 +278,7 @@ mod tests {
                         skin: None,
                         voice: false,
                         voice_channel: -1,
+                        presence: Default::default(),
                         voice_since: 0,
                         muted: false,
                         sharing: false,

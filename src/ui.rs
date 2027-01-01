@@ -3,12 +3,14 @@
 #![allow(unsafe_op_in_unsafe_fn)]
 
 mod crew;
+mod image_edit;
 pub(crate) mod instance;
 mod overlay;
 mod panels;
 mod photos;
 mod picker;
 mod posts;
+mod presence;
 use panels::Hover;
 mod preferences;
 mod social;
@@ -340,6 +342,8 @@ struct Ui {
     session_password: RefCell<String>,
     taskbar_created: u32,
     in_tray: Cell<bool>,
+    presence_menu: Cell<bool>,
+    editor: RefCell<Option<image_edit::Editor>>,
     hwnd: HWND,
     bridge: Bridge,
     state: RefCell<State>,
@@ -423,7 +427,8 @@ impl Ui {
 
     unsafe fn layout(&self) {
         self.hide_reader();
-        let mode = if self.space_dialog.get().is_some()
+        let mode = if self.editor.borrow().is_some()
+            || self.space_dialog.get().is_some()
             || self.picker.borrow().is_some()
             || self.prefs.borrow().is_some()
         {
@@ -489,7 +494,7 @@ impl Ui {
         ];
         let tab = self.prefs.borrow().as_ref().map(|p| p.tab);
         let dialog = self.space_dialog.get();
-        let picking = self.picker.borrow().is_some();
+        let picking = self.picker.borrow().is_some() || self.editor.borrow().is_some();
         self.position_dialog(width, height, dpi);
         let gear = self.child(GEAR);
         let (gx, gy) = if connected {
@@ -521,7 +526,11 @@ impl Ui {
             let visible = ((CHAT..=SCREEN).contains(&id) || id == CLIP) == connected
                 && (!matches!(id, CONFIRM | EYE2) || register)
                 && (id != VOICE || self.state.borrow().own().is_some_and(|m| m.voice));
-            if !picking && dialog.is_none() && tab.map_or(visible, |t| t == 0 && id == NAME) {
+            if !(self.presence_menu.get() && matches!(id, VOICE | SCREEN))
+                && !picking
+                && dialog.is_none()
+                && tab.map_or(visible, |t| t == 0 && id == NAME)
+            {
                 MoveWindow(
                     child,
                     scaled(r.left, dpi),
@@ -895,6 +904,10 @@ impl Ui {
         }
         let connected = state.me.is_some();
         drop(state);
+        if page || changed_space {
+            self.editor.borrow_mut().take();
+            self.presence_menu.set(false);
+        }
         if self.picker.borrow().is_some()
             && (page || changed_space || self.state.borrow().members.iter().any(|m| m.sharing))
         {
@@ -1178,9 +1191,10 @@ impl Ui {
         );
         panel(dc, rect(RAIL, height - 56, side - RAIL, 1), DEEP, 0);
         if let Some(me) = &state.me {
+            let presence = state.own().map(|m| m.presence).unwrap_or_default();
             avatar(dc, fonts, me, RAIL + 9, height - 44, 32);
             panel(dc, rect(RAIL + 30, height - 23, 13, 13), DOCK, 7);
-            panel(dc, rect(RAIL + 32, height - 21, 9, 9), MINT, 5);
+            panel(dc, rect(RAIL + 32, height - 21, 9, 9), presence.color(), 5);
             draw(
                 dc,
                 fonts.strong,
@@ -1193,7 +1207,7 @@ impl Ui {
                 dc,
                 fonts.small,
                 MUTED,
-                "Bağlı",
+                presence.label(),
                 rect(RAIL + 48, height - 27, side - RAIL - 138, 17),
                 LINE_TEXT,
             );
@@ -1248,6 +1262,9 @@ impl Ui {
             ),
         );
         self.social_panels(dc, fonts, state, width, height);
+        if self.presence_menu.get() {
+            self.paint_presence(dc, fonts, state, height);
+        }
     }
 
     unsafe fn history(&self, dc: HDC, fonts: &Fonts, state: &mut State, r: RECT) {
@@ -1606,7 +1623,9 @@ impl Ui {
             SetViewportOrgEx(dc, 0, scaled(inset, self.dpi.get()), null_mut());
         }
         panel(dc, rect(0, 0, width + 1, height + 1), BG, 0);
-        if let Some(dialog) = self.space_dialog.get() {
+        if let Some(e) = self.editor.borrow().as_ref() {
+            e.paint(dc, &fonts, width, height)
+        } else if let Some(dialog) = self.space_dialog.get() {
             self.paint_dialog(dc, &fonts, &state, width, height, dialog);
         } else if let Some(p) = self.prefs.borrow_mut().as_mut() {
             p.paint(dc, &fonts, width, height);
@@ -1668,6 +1687,9 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         ui.hide_reader();
     }
     if ui.tray_event(msg, wp, lp) {
+        return 0;
+    }
+    if ui.editor_event(msg, wp, lp) || ui.presence_event(msg, lp) {
         return 0;
     }
     if ui.picker_event(msg, wp, lp) {
@@ -1868,6 +1890,9 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
 }
 
 unsafe fn dispatch(ui: &Ui, message: &MSG) -> bool {
+    if ui.edit_key(message) {
+        return true;
+    }
     if textbox::key(message) {
         return true;
     }
@@ -1993,6 +2018,8 @@ pub fn run(bridge: Bridge) -> Result<()> {
             taskbar_created: RegisterWindowMessageW(w!("TaskbarCreated")),
             session_password: RefCell::default(),
             in_tray: Cell::new(false),
+            presence_menu: Cell::new(false),
+            editor: RefCell::default(),
             hwnd,
             bridge,
             dpi: Cell::new(dpi),
@@ -2023,6 +2050,7 @@ pub fn run(bridge: Bridge) -> Result<()> {
                 SetTimer(hwnd, 1, 60, None) != 0,
                 "Pencere zamanlayıcısı başlatılamadı"
             );
+            ui.ensure_tray();
             ShowWindow(hwnd, SW_SHOWNORMAL);
             SetFocus(ui.child(NAME));
             let mut message = MSG::default();

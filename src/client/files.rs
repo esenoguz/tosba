@@ -148,7 +148,7 @@ impl Drop for Save {
 }
 
 enum Direction {
-    Send(File),
+    Send(Box<dyn Read + Send>),
     Receive(Save),
 }
 
@@ -163,6 +163,30 @@ pub(super) struct Transfer {
 }
 
 impl Transfer {
+    pub(super) fn image(
+        bytes: Vec<u8>,
+        peer: Option<String>,
+        space: i64,
+        channel: i64,
+    ) -> Result<(Self, Request)> {
+        let size = bytes.len() as u64;
+        ensure!((1..=FILE_LIMIT).contains(&size));
+        let name = format!("Tosba-{:08x}.png", rand::random::<u32>());
+        Ok((
+            Self::new(
+                Direction::Send(Box::new(std::io::Cursor::new(bytes))),
+                None,
+                size,
+            ),
+            Request::Upload {
+                peer,
+                name,
+                size,
+                space,
+                channel,
+            },
+        ))
+    }
     pub(super) fn upload(
         path: PathBuf,
         peer: Option<String>,
@@ -182,7 +206,7 @@ impl Transfer {
             "Boş olmayan, en fazla 20 MiB bir dosya seç."
         );
         Ok((
-            Self::new(Direction::Send(file), None, size),
+            Self::new(Direction::Send(Box::new(file)), None, size),
             Request::Upload {
                 peer,
                 name,

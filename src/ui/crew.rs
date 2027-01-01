@@ -26,6 +26,23 @@ pub(super) struct Crew {
     trial: Option<u8>,
     clock: Option<(u64, Instant)>,
     foreground: HWND,
+    visibility: Visibility,
+}
+
+#[derive(Default)]
+struct Visibility {
+    held: bool,
+    inverted: [bool; 2],
+}
+impl Visibility {
+    fn hidden(&mut self, full: bool, hide_full: bool, down: bool) -> bool {
+        let slot = &mut self.inverted[full as usize];
+        if down && !self.held {
+            *slot = !*slot;
+        }
+        self.held = down;
+        *slot ^ (full && hide_full)
+    }
 }
 struct Actor {
     name: String,
@@ -380,6 +397,7 @@ impl Crew {
     pub(super) fn cancel_trial(&mut self) {
         self.trial = None;
         self.preview_until = None;
+        self.visibility = Visibility::default();
     }
     pub(super) fn try_skin(&mut self, id: u8) {
         self.locate();
@@ -514,14 +532,31 @@ impl Crew {
         s: &Settings,
     ) {
         let now = Instant::now();
-        if members
-            .iter()
-            .any(|m| m.sharing && Some(m.name.as_str()) == me)
+        if !s.crew
+            || members
+                .iter()
+                .any(|m| m.sharing && Some(m.name.as_str()) == me)
         {
-            if !self.actors.is_empty() || self.preview_until.is_some() {
+            if !self.actors.is_empty()
+                || self.preview_until.is_some()
+                || self.surface.is_some()
+                || !self.pulses.is_empty()
+                || self.secret.is_some()
+            {
                 self.reset();
             }
             return;
+        }
+        let down = in_call(members, me)
+            && (1..=254).contains(&s.crew_key)
+            && GetAsyncKeyState(s.crew_key as i32) < 0;
+        if self.preview_until.is_some_and(|end| now >= end) && !in_call(members, me) {
+            self.reset();
+            return;
+        }
+        if down != self.visibility.held {
+            self.last = None;
+            self.preview_until = None;
         }
         let preview = self.preview_until.is_some_and(|end| now < end);
         if !preview {
@@ -540,6 +575,7 @@ impl Crew {
                     .iter()
                     .find(|m| Some(m.name.as_str()) == me)
                     .and_then(|m| m.skin),
+                presence: Default::default(),
                 voice_since: 0,
                 name: name.to_owned(),
                 voice: true,
@@ -553,10 +589,7 @@ impl Crew {
         } else {
             members
         };
-        if (!s.crew && !preview)
-            || me.is_none()
-            || (!in_call(members, me) && self.actors.is_empty())
-        {
+        if me.is_none() || (!in_call(members, me) && self.actors.is_empty()) {
             if !self.actors.is_empty() || self.surface.is_some() {
                 self.reset()
             }
@@ -585,16 +618,28 @@ impl Crew {
         }
         self.last = Some(now);
         let mut resized = false;
-        if self
-            .bounds
-            .as_ref()
-            .is_none_or(|(_, stamp)| now.duration_since(*stamp) > Duration::from_millis(500))
+        let foreground = GetForegroundWindow();
+        let changed = self.foreground != foreground;
+        if (changed && !owner.is_null())
+            || self
+                .bounds
+                .as_ref()
+                .is_none_or(|(_, stamp)| now.duration_since(*stamp) > Duration::from_millis(500))
         {
-            let monitor = MonitorFromWindow(owner, MONITOR_DEFAULTTONEAREST);
+            let mut monitor = MonitorFromWindow(owner, MONITOR_DEFAULTTONEAREST);
             let mut info = MONITORINFO {
                 cbSize: size_of::<MONITORINFO>() as u32,
                 ..Default::default()
             };
+            if !foreground.is_null() && foreground != owner {
+                let active = MonitorFromWindow(foreground, MONITOR_DEFAULTTONEAREST);
+                if active != monitor
+                    && GetMonitorInfoW(active, &mut info) != 0
+                    && fullscreen(foreground, info.rcMonitor)
+                {
+                    monitor = active;
+                }
+            }
             if GetMonitorInfoW(monitor, &mut info) == 0 {
                 return;
             }
@@ -606,18 +651,15 @@ impl Crew {
             self.bounds = Some((info, now));
         }
         let info = self.bounds.unwrap().0;
-        let area = info.rcWork;
-        let foreground = GetForegroundWindow();
-        if self.foreground != foreground {
+        let full = foreground != owner && fullscreen(foreground, info.rcMonitor);
+        let area = if full { info.rcMonitor } else { info.rcWork };
+        if changed {
             self.foreground = foreground;
             for a in &mut self.actors {
                 a.previous = None;
             }
         }
-        let hide = !preview
-            && s.crew_fullscreen
-            && foreground != owner
-            && fullscreen(foreground, info.rcMonitor);
+        let hide = !preview && self.visibility.hidden(full, s.crew_fullscreen, down);
         if hide {
             for a in &mut self.actors {
                 a.previous = None;
@@ -724,7 +766,7 @@ impl Crew {
     }
 }
 unsafe fn fullscreen(hwnd: HWND, monitor: RECT) -> bool {
-    if hwnd.is_null() || hwnd == GetShellWindow() {
+    if hwnd.is_null() || hwnd == GetShellWindow() || monitor.right <= monitor.left {
         return false;
     }
     let mut r = RECT::default();
@@ -797,6 +839,7 @@ mod tests {
         (0..10)
             .map(|i| Member {
                 skin: None,
+                presence: Default::default(),
                 voice_since: 0,
                 name: format!("Oyuncu{i}"),
                 voice: true,
@@ -918,6 +961,18 @@ mod tests {
         assert!(c.actors.is_empty());
     }
     #[test]
+    fn game_visibility_is_independent_and_key_repeat_is_ignored() {
+        let mut v = Visibility::default();
+        assert!(v.hidden(true, true, false));
+        assert!(!v.hidden(true, true, true));
+        assert!(!v.hidden(true, true, true));
+        assert!(!v.hidden(false, true, false));
+        assert!(v.hidden(false, true, true));
+        assert!(!v.hidden(true, true, false));
+        assert!(v.hidden(true, true, true));
+        assert!(!Visibility::default().hidden(true, false, false));
+    }
+    #[test]
     fn solo_window_is_visible_and_topmost() {
         // Exercise the real update path outside the virtual desktop without covering user windows.
         unsafe {
@@ -954,6 +1009,11 @@ mod tests {
             s.crew = false;
             c.update(null_mut(), &members, Some("Oyuncu0"), &s);
             assert_eq!(IsWindow(hwnd), 0);
+            c.locate();
+            c.bounds = Some((info, Instant::now()));
+            c.update(null_mut(), &[], Some("Oyuncu0"), &s);
+            assert!(c.actors.is_empty() && c.surface.is_none() && c.preview_until.is_none());
+            s.crew = true;
             c.locate();
             c.bounds = Some((info, Instant::now()));
             c.update(null_mut(), &[], Some("Oyuncu0"), &s);
