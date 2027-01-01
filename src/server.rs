@@ -88,6 +88,13 @@ impl Room {
         let user = link.user.clone();
         let space = link.space;
         match req {
+            Request::CheckUpdate => {
+                if let Ok(manifest) = std::fs::read_to_string("/var/lib/ses-updates/latest.json") {
+                    if manifest.len() < 4096 {
+                        link.control.try_send(json(&Reply::Update(manifest)))?;
+                    }
+                }
+            }
             Request::Spaces
             | Request::CreateSpace(_)
             | Request::JoinSpace(_)

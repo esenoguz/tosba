@@ -164,7 +164,7 @@ impl Drop for Metrics {
     }
 }
 
-async fn connect() -> Result<Socket> {
+pub(crate) async fn secure() -> Result<TlsStream<TcpStream>> {
     let mut roots = RootCertStore::empty();
     roots.add(include_bytes!("server.der").to_vec().into())?;
     let config = ClientConfig::builder_with_provider(Arc::new(
@@ -178,6 +178,10 @@ async fn connect() -> Result<Socket> {
     let secure = TlsConnector::from(Arc::new(config))
         .connect("ses.internal".try_into()?, stream)
         .await?;
+    Ok(secure)
+}
+async fn connect() -> Result<Socket> {
+    let secure = secure().await?;
     Ok(client_async("wss://ses.internal/room", secure).await?.0)
 }
 
@@ -547,6 +551,7 @@ impl Room {
     fn reply(&mut self, msg: Message) -> Result<()> {
         match msg {
             Message::Text(data) => match serde_json::from_str(&data)? {
+                Reply::Update(json) => crate::upgrade::offer(json),
                 Reply::Spaces { active, items } => {
                     self.switching = false;
                     self.active = active;
@@ -798,11 +803,14 @@ impl App {
         }
         let mut tick = tokio::time::interval(Duration::from_millis(10));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut updates = tokio::time::interval(Duration::from_secs(3600));
+        updates.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut ping = tokio::time::interval(Duration::from_secs(3));
         ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut last = Instant::now();
         loop {
             tokio::select! {
+                _=updates.tick()=>room.command(Request::CheckUpdate),
                 _=ping.tick()=>{
                     if let Some(probe)=room.metrics.probe(){
                         timeout(Duration::from_secs(4),socket.send(probe)).await??;

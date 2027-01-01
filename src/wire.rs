@@ -28,6 +28,7 @@ pub struct Space {
 
 #[derive(Serialize, Deserialize)]
 pub enum Request {
+    CheckUpdate,
     Spaces,
     CreateSpace(String),
     JoinSpace(String),
@@ -49,6 +50,7 @@ pub enum Request {
 
 #[derive(Serialize, Deserialize)]
 pub enum Reply {
+    Update(String),
     Spaces {
         active: i64,
         items: Vec<Space>,

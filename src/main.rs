@@ -7,7 +7,15 @@ mod peer;
 mod screen;
 mod settings;
 mod ui;
+mod update;
+mod upgrade;
 mod wire;
 fn main() -> anyhow::Result<()> {
-    client::run()
+    std::hint::black_box(concat!("SES-WIN-VERSION=", env!("CARGO_PKG_VERSION"), "\0"));
+    if crate::upgrade::startup() {
+        return Ok(());
+    }
+    let result = client::run();
+    crate::upgrade::shutdown();
+    result
 }

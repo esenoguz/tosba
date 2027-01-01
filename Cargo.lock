@@ -2632,7 +2632,7 @@ dependencies = [
 
 [[package]]
 name = "ses"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "argon2",
@@ -2647,8 +2647,10 @@ dependencies = [
  "ndarray",
  "nnnoiseless",
  "rand 0.9.5",
+ "ring",
  "ropus",
  "rusqlite",
+ "semver",
  "serde",
  "serde_json",
  "sonora",

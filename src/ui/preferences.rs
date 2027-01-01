@@ -5,13 +5,17 @@ use dropdown::Dropdown;
 use settings::Settings;
 use std::time::Instant;
 const CORNERS: [&str; 4] = ["Sol üst", "Sağ üst", "Sol alt", "Sağ alt"];
-const SECTIONS: [(&str, &str); 6] = [
+const COLLECTIONS: [&str; 4] = ["Maskotlar", "Oyuncaklar", "Piksel", "Siber"];
+const AVATARS_PER_PAGE: usize = 25;
+const GALLERY: usize = 6;
+const SECTIONS: [(&str, &str); 7] = [
     ("Hesabım", "\u{e77b}"),
     ("Ses ve mikrofon", "\u{e720}"),
     ("Ekran paylaşımı", "\u{e7f4}"),
     ("Bağlantı", "\u{e701}"),
     ("Oyun içi katman", "\u{e7fc}"),
     ("Profil fotoğrafı", "\u{e722}"),
+    ("Avatarlar", "\u{e91b}"),
 ];
 #[derive(Copy, Clone, PartialEq, Eq)]
 enum Key {
@@ -45,6 +49,8 @@ enum Key {
     OverlayBind,
     PickPhoto,
     RemovePhoto,
+    Collection(usize),
+    Gamer(usize),
 }
 use Key::*;
 impl Key {
@@ -69,6 +75,9 @@ pub(super) struct Prefs {
     dropdown: Option<Dropdown>,
     profile: Option<String>,
     photo: Option<String>,
+    collection: usize,
+    thumbnails: Vec<String>,
+    selected_avatar: Option<usize>,
     original: String,
     error: String,
     last: Instant,
@@ -99,7 +108,11 @@ fn key_name(key: u32) -> String {
 }
 impl Prefs {
     fn sections(&self) -> usize {
-        SECTIONS.len() - usize::from(self.profile.is_none())
+        if self.profile.is_some() {
+            SECTIONS.len()
+        } else {
+            5
+        }
     }
 
     fn hit(&self, x: i32, y: i32) -> Option<Key> {
@@ -129,6 +142,13 @@ impl Prefs {
     }
     pub(super) unsafe fn paint(&mut self, dc: HDC, f: &Fonts, w: i32, h: i32) {
         self.hits.clear();
+        // Keep images for the visible collection only. Mouse hover repaints
+        // the preferences pane frequently, even while a call is active.
+        if self.tab == GALLERY && self.thumbnails.is_empty() {
+            let start = self.collection * AVATARS_PER_PAGE;
+            self.thumbnails
+                .extend((start..start + AVATARS_PER_PAGE).map(super::photos::gamer));
+        }
         let (side, x, y, b) = metrics(w, h);
         let l = side - 202;
         let half = (b - 20) / 2;
@@ -169,6 +189,15 @@ impl Prefs {
             rule_y + 9,
             166,
             28,
+        );
+        txt(
+            f.small,
+            MUTED,
+            &crate::upgrade::status(),
+            l + 10,
+            rule_y + 34,
+            172,
+            26,
         );
         txt(f.heading, TEXT, sections[self.tab].0, x, y + 16, b - 48, 36);
         let close = rect(x + b - 34, y + 16, 34, 34);
@@ -605,6 +634,87 @@ impl Prefs {
                     355,
                 );
             }
+            GALLERY => {
+                let count = rect(x + 101, y + 23, 42, 23);
+                panel(dc, count, LINE, 11);
+                draw(dc, f.small, TEXT, "100", count, LINE_TEXT | DT_CENTER);
+                let header = y + 72;
+                panel(dc, rect(x, header, b, 40), DEEP, 8);
+                for (index, label) in COLLECTIONS.iter().enumerate() {
+                    let key = Collection(index);
+                    let section = (b - 6) / COLLECTIONS.len() as i32;
+                    let r = rect(x + 3 + index as i32 * section, header + 3, section, 34);
+                    let active = self.collection == index;
+                    hits.borrow_mut().push((key, r));
+                    if active || hot == Some(key) {
+                        panel(dc, r, if active { BRAND } else { FIELD }, 6);
+                    }
+                    let color = if active || hot == Some(key) {
+                        TEXT
+                    } else {
+                        MUTED
+                    };
+                    draw(dc, f.strong, color, label, r, LINE_TEXT | DT_CENTER);
+                    if !active
+                        && self
+                            .selected_avatar
+                            .is_some_and(|id| id / AVATARS_PER_PAGE == index)
+                    {
+                        panel(dc, rect(r.right - 14, r.top + 14, 6, 6), MINT, 3);
+                    }
+                }
+                let top = header + 52;
+                let row = ((h - top - 76) / 5).min(98);
+                let column = b / 5;
+                let size = (row - 16).min(column - 16).clamp(24, 76);
+                for (offset, photo) in self.thumbnails.iter().enumerate() {
+                    let index = self.collection * AVATARS_PER_PAGE + offset;
+                    let key = Gamer(index);
+                    let active = self.selected_avatar == Some(index);
+                    let cx = x + (offset as i32 % 5) * column + column / 2;
+                    let cy = top + (offset as i32 / 5) * row + row / 2;
+                    let tile = rect(cx - column / 2 + 3, cy - row / 2 + 2, column - 6, row - 4);
+                    hits.borrow_mut().push((key, tile));
+                    let bg = if active {
+                        rgb(0x393d62)
+                    } else if hot == Some(key) {
+                        LINE
+                    } else {
+                        PANEL
+                    };
+                    panel(dc, tile, bg, 8);
+                    let left = cx - size / 2;
+                    let upper = cy - size / 2;
+                    if active || hot == Some(key) {
+                        let ring = rect(left - 4, upper - 4, size + 8, size + 8);
+                        panel(
+                            dc,
+                            ring,
+                            if active { rgb(0x939dff) } else { MUTED },
+                            size / 2 + 4,
+                        );
+                        panel(
+                            dc,
+                            rect(left - 2, upper - 2, size + 4, size + 4),
+                            DEEP,
+                            size / 2 + 2,
+                        );
+                    }
+                    super::photos::preview(dc, photo, left, upper, size);
+                    if active {
+                        let check = rect(left + size - 14, upper + size - 15, 19, 19);
+                        panel(dc, check, BRAND, 10);
+                        draw(
+                            dc,
+                            f.symbols,
+                            TEXT,
+                            "\u{e73e}",
+                            check,
+                            LINE_TEXT | DT_CENTER,
+                        );
+                    }
+                }
+            }
             _ => unreachable!(),
         }
         let save = rect(x + b - 134, h - 61, 134, 38);
@@ -620,12 +730,24 @@ impl Prefs {
             6,
         );
         draw(dc, f.strong, TEXT, "Kaydet", save, LINE_TEXT | DT_CENTER);
+        let mut hint = "Esc ile kaydetmeden çık".to_owned();
+        if self.tab == GALLERY {
+            hint = if let Some(id) = self.selected_avatar {
+                format!(
+                    "Seçimin   •   {} {:02}",
+                    COLLECTIONS[id / AVATARS_PER_PAGE],
+                    id % AVATARS_PER_PAGE + 1
+                )
+            } else {
+                "Bir avatar seçip Kaydet’e tıkla.".into()
+            };
+        }
         draw(
             dc,
             f.small,
             if self.error.is_empty() { MUTED } else { RED },
             if self.error.is_empty() {
-                "Esc ile kaydetmeden çık"
+                &hint
             } else {
                 &self.error
             },
@@ -665,6 +787,9 @@ impl Ui {
             dropdown: None,
             profile: self.state.borrow().me.clone(),
             photo: None,
+            collection: 0,
+            thumbnails: Vec::new(),
+            selected_avatar: None,
             original,
             error: String::new(),
             last: Instant::now(),
@@ -766,6 +891,9 @@ impl Ui {
                 p.tab = t;
                 p.hits.clear();
                 p.hot = None;
+                if t != GALLERY {
+                    p.thumbnails.clear();
+                }
             }
             Test if !testing => match live::test(s) {
                 Ok(t) => p.test = Some(t),
@@ -789,9 +917,23 @@ impl Ui {
             PickPhoto => {
                 if selected.is_some() {
                     p.photo = selected;
+                    p.selected_avatar = None;
                 }
             }
-            RemovePhoto => p.photo = Some(String::new()),
+            RemovePhoto => {
+                p.photo = Some(String::new());
+                p.selected_avatar = None;
+            }
+            Collection(index) if index != p.collection => {
+                p.collection = index;
+                p.thumbnails.clear();
+                p.hits.clear();
+                p.hot = None;
+            }
+            Gamer(index) => {
+                p.photo = Some(super::photos::gamer(index));
+                p.selected_avatar = Some(index);
+            }
             Bind | OverlayBind => p.capture = Some(k),
             _ if k.range().is_some() => {
                 p.slide(k, x);
@@ -1011,6 +1153,10 @@ impl Ui {
             canvas(dc, 96);
             for i in 0..SECTIONS.len() {
                 self.activate(Tab(i), 0);
+                if i == GALLERY {
+                    self.activate(Collection(0), 0);
+                    self.activate(Gamer(12), 0);
+                }
                 let mut guard = self.prefs.borrow_mut();
                 let p = guard.as_mut().unwrap();
                 p.data = Settings::default();
@@ -1041,7 +1187,7 @@ impl Ui {
                     p.paint(dc, &Fonts::new(96), w, h);
                     GdiFlush();
                     std::fs::write(
-                        format!("target/ses-settings-{w}-6.raw"),
+                        format!("target/ses-settings-{w}-7.raw"),
                         std::slice::from_raw_parts(bits as *const u8, (w * h * 4) as usize),
                     )?;
                     p.dropdown.take().unwrap().apply(&mut p.data);
@@ -1064,6 +1210,39 @@ impl Ui {
                     ensure!(p.photo.as_deref() == Some(""), "photo removal");
                     p.paint(dc, &Fonts::new(96), w, h);
                     p.photo = None;
+                } else if i == GALLERY {
+                    drop(guard);
+                    for page in 0..COLLECTIONS.len() {
+                        self.activate(Collection(page), 0);
+                        let mut guard = self.prefs.borrow_mut();
+                        let p = guard.as_mut().unwrap();
+                        p.paint(dc, &Fonts::new(96), w, h);
+                        ensure!(p.thumbnails.len() == AVATARS_PER_PAGE, "avatar count");
+                        for offset in 0..AVATARS_PER_PAGE {
+                            let index = page * AVATARS_PER_PAGE + offset;
+                            let (_, r) = p
+                                .hits
+                                .iter()
+                                .find(|(key, _)| *key == Gamer(index))
+                                .context("missing gallery tile")?;
+                            ensure!(r.bottom < h - 61 && r.right <= w, "gallery bounds");
+                            ensure!(
+                                p.hit((r.left + r.right) / 2, (r.top + r.bottom) / 2)
+                                    == Some(Gamer(index)),
+                                "gallery hit"
+                            );
+                        }
+                        drop(guard);
+                        let index = page * AVATARS_PER_PAGE + 24;
+                        self.activate(Gamer(index), 0);
+                        let guard = self.prefs.borrow();
+                        let p = guard.as_ref().unwrap();
+                        ensure!(p.selected_avatar == Some(index), "gallery selection");
+                        ensure!(
+                            p.photo == Some(super::photos::gamer(index)),
+                            "gallery photo draft"
+                        );
+                    }
                 }
             }
             SelectObject(dc, old);
