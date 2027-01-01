@@ -390,3 +390,270 @@ async fn live_presence_and_png() -> Result<()> {
     until(&mut b, |r| matches!(r,Reply::Deleted(id) if *id==post.id)).await?;
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "Two disposable accounts and synthetic messages only. No OS input or screen capture."]
+async fn live_control_relay() -> Result<()> {
+    let p = std::env::var("TOSBA_CONTROL_TEST")?;
+    let host = format!("{p}a");
+    let guest = format!("{p}b");
+    let mut a = account(&host).await?;
+    let mut b = account(&guest).await?;
+    a.send(json(&Request::CreateSpace(format!("{p}s")))).await?;
+    let Reply::Spaces { active: space, .. } = until(
+        &mut a,
+        |r| matches!(r,Reply::Spaces{active,..} if *active>1),
+    )
+    .await?
+    else {
+        unreachable!()
+    };
+    a.send(json(&Request::AddMember(guest.clone()))).await?;
+    until(
+        &mut b,
+        |r| matches!(r,Reply::Membership(items) if items.iter().any(|s|s.id==space)),
+    )
+    .await?;
+    b.send(json(&Request::SwitchSpace(space))).await?;
+    until(
+        &mut b,
+        |r| matches!(r,Reply::Role{space:id,..} if *id==space),
+    )
+    .await?;
+    for s in [&mut a, &mut b] {
+        s.send(json(&Request::Voice(true))).await?;
+        until(s, |r| matches!(r, Reply::VoiceReady(0))).await?;
+    }
+    a.send(json(&Request::Share(true))).await?;
+    until(
+        &mut b,
+        |r| matches!(r,Reply::Users(us) if us.iter().any(|u|u.sharing)),
+    )
+    .await?;
+    b.send(json(&Request::Watch(true))).await?;
+    for s in [&mut a, &mut b] {
+        s.send(json(&Request::AssistanceReady)).await?;
+    }
+    let Reply::Users(us)=until(&mut a,|r|matches!(r,Reply::Users(us) if us.len()==2 && us.iter().all(|u|u.voice && u.assistance==Some(true)) && us.iter().any(|u|u.watching))).await? else{unreachable!()};
+    let x = us.iter().find(|u| u.sharing).unwrap();
+    let y = us.iter().find(|u| u.watching).unwrap();
+    let signal = |u: &User, event| json(&Request::Control(u.id, u.session, 27, event));
+    a.send(signal(y, Control::Offer)).await?;
+    until(
+        &mut b,
+        |r| matches!(r,Reply::Control(id,s,27,Control::Offer) if *id==x.id&&*s==x.session),
+    )
+    .await?;
+    b.send(signal(x, Control::Accept)).await?;
+    until(
+        &mut a,
+        |r| matches!(r,Reply::Control(id,s,27,Control::Accept) if *id==y.id&&*s==y.session),
+    )
+    .await?;
+    let sample = Control::Input(vec![Gesture::Pointer {
+        x: 32,
+        y: 122,
+        buttons: 0,
+        wheel: 0,
+    }]);
+    b.send(signal(x, sample.clone())).await?;
+    until(
+        &mut a,
+        |r| matches!(r,Reply::Control(_,_,27,e) if e==&sample),
+    )
+    .await?;
+    b.send(json(&Request::Voice(false))).await?;
+    until(&mut b, |r| matches!(r, Reply::VoiceReady(-1))).await?;
+    b.send(signal(x, sample)).await?;
+    b.send(json(&Request::SetPresence(Presence::Busy))).await?;
+    let reply=until(&mut a,|r|matches!(r,Reply::Control(..))||matches!(r,Reply::Users(us) if us.iter().any(|u|u.name==guest && u.presence==Presence::Busy))).await?;
+    ensure!(matches!(reply, Reply::Users(_)));
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "Three disposable accounts in a private test space"]
+async fn live_voice_permissions() -> Result<()> {
+    let p = std::env::var("TOSBA_MOD_TEST")?;
+    let owner = format!("{p}a");
+    let guest = format!("{p}b");
+    let third = format!("{p}c");
+    let mut a = account(&owner).await?;
+    let mut b = account(&guest).await?;
+    let mut c = account(&third).await?;
+    a.send(json(&Request::CreateSpace(format!("{p}s")))).await?;
+    let Reply::Spaces { active: space, .. } = until(
+        &mut a,
+        |r| matches!(r,Reply::Spaces{active,..} if *active>1),
+    )
+    .await?
+    else {
+        unreachable!()
+    };
+    for (socket, name) in [(&mut b, guest.clone()), (&mut c, third.clone())] {
+        a.send(json(&Request::AddMember(name))).await?;
+        until(
+            socket,
+            |r| matches!(r,Reply::Membership(items) if items.iter().any(|s|s.id==space)),
+        )
+        .await?;
+        socket.send(json(&Request::SwitchSpace(space))).await?;
+        until(
+            socket,
+            |r| matches!(r,Reply::Role{space:id,role:Role::Member} if *id==space),
+        )
+        .await?;
+    }
+    // Keep a private call alive while the watcher browses public chat and DMs.
+    for socket in [&mut a, &mut b] {
+        socket.send(json(&Request::Voice(true))).await?;
+        until(socket, |r| matches!(r, Reply::VoiceReady(0))).await?;
+    }
+    a.send(json(&Request::Share(true))).await?;
+    until(
+        &mut b,
+        |r| matches!(r,Reply::Users(u) if u.iter().any(|v|v.name==owner&&v.sharing)),
+    )
+    .await?;
+    b.send(json(&Request::Watch(true))).await?;
+    let Reply::Users(before) = until(
+        &mut b,
+        |r| matches!(r,Reply::Users(u) if u.iter().any(|v|v.name==guest&&v.watching)),
+    )
+    .await?
+    else {
+        unreachable!()
+    };
+    let watcher = before.iter().find(|v| v.name == guest).unwrap();
+    let host = before.iter().find(|v| v.name == owner).unwrap();
+    b.send(json(&Request::Browse(1))).await?;
+    let Reply::Browsing {
+        chat, media: call, ..
+    } = until(
+        &mut b,
+        |r| matches!(r,Reply::Browsing{media_space,..} if *media_space==space),
+    )
+    .await?
+    else {
+        unreachable!()
+    };
+    ensure!(chat.iter().all(|v| !v.voice && !v.watching && !v.sharing));
+    ensure!(
+        call.iter()
+            .any(|v| v.id == watcher.id && v.session == watcher.session && v.voice && v.watching)
+    );
+    b.send(json(&Request::Inbox)).await?;
+    b.send(json(&Request::OpenDm(owner.clone()))).await?;
+    until(
+        &mut b,
+        |r| matches!(r,Reply::DmHistory{peer,..} if peer==&owner),
+    )
+    .await?;
+    b.send(json(&Request::Signal(
+        host.id,
+        host.session,
+        "call-check".into(),
+    )))
+    .await?;
+    until(&mut a,|r|matches!(r,Reply::Signal(i,t,m) if *i==watcher.id&&*t==watcher.session&&m=="call-check")).await?;
+    test_media_packet(&mut a, &mut b, host.id, watcher.id, VOICE).await?;
+    test_media_packet(&mut b, &mut a, watcher.id, host.id, VOICE).await?;
+    test_media_packet(&mut a, &mut b, host.id, watcher.id, SCREEN).await?;
+    b.send(json(&Request::Browse(space))).await?;
+    until(&mut b,|r|matches!(r,Reply::Users(u) if u.iter().any(|v|v.id==watcher.id&&v.session==watcher.session&&v.watching&&v.voice))).await?;
+    for socket in [&mut a, &mut b] {
+        socket.send(json(&Request::Share(false))).await?;
+        socket.send(json(&Request::Voice(false))).await?;
+        until(socket, |r| matches!(r, Reply::VoiceReady(-1))).await?;
+    }
+    a.send(json(&Request::CreateChannel {
+        name: "test".into(),
+        voice: true,
+    }))
+    .await?;
+    let Reply::Channels { items, .. } = until(
+        &mut a,
+        |r| matches!(r,Reply::Channels{items,..} if items.iter().any(|c|c.voice)),
+    )
+    .await?
+    else {
+        unreachable!()
+    };
+    let to = items.iter().find(|c| c.voice).unwrap().id;
+    c.send(json(&Request::VoiceChannel(0))).await?;
+    until(&mut c, |r| matches!(r, Reply::VoiceReady(0))).await?;
+    let Reply::Users(us) = until(
+        &mut b,
+        |r| matches!(r,Reply::Users(us) if us.iter().any(|u|u.name==third&&u.voice_channel==0)),
+    )
+    .await?
+    else {
+        unreachable!()
+    };
+    let t = us.iter().find(|u| u.name == third).unwrap();
+    let op = |act| json(&Request::Moderate(t.id, t.session, act));
+    use VoiceAdmin::*;
+    b.send(op(Mute(true))).await?;
+    until(&mut b, |r| matches!(r, Reply::Notice(_))).await?;
+    for bit in [1, 4, 2] {
+        a.send(json(&Request::SetVoiceRight(
+            space,
+            Role::Member,
+            bit,
+            true,
+        )))
+        .await?;
+        until(&mut b,|r|matches!(r,Reply::Users(us) if us.iter().any(|u|u.voice_rights.mask(Role::Member)&bit!=0))).await?;
+        if bit == 1 {
+            b.send(op(Mute(true))).await?;
+            until(&mut c,|r|matches!(r,Reply::Users(us) if us.iter().any(|u|u.id==t.id&&u.server_muted&&u.muted))).await?;
+            c.send(json(&Request::Mute(false))).await?;
+            until(&mut c,|r|matches!(r,Reply::Users(us) if us.iter().any(|u|u.id==t.id&&u.server_muted&&u.muted))).await?;
+            b.send(op(Disconnect)).await?;
+            until(&mut b, |r| matches!(r, Reply::Notice(_))).await?;
+            b.send(op(Mute(false))).await?;
+            until(&mut c,|r|matches!(r,Reply::Users(us) if us.iter().any(|u|u.id==t.id&&!u.server_muted&&!u.muted))).await?;
+        }
+    }
+    b.send(op(Move(to))).await?;
+    let Reply::Users(us) = until(
+        &mut b,
+        |r| matches!(r,Reply::Users(us) if us.iter().any(|u|u.id==t.id&&u.voice_channel==to)),
+    )
+    .await?
+    else {
+        unreachable!()
+    };
+    let next = us.iter().find(|u| u.id == t.id).unwrap();
+    ensure!(next.session != t.session);
+    b.send(op(Disconnect)).await?;
+    until(&mut b, |r| matches!(r, Reply::Notice(_))).await?;
+    b.send(json(&Request::Moderate(next.id, next.session, Disconnect)))
+        .await?;
+    until(
+        &mut c,
+        |r| matches!(r,Reply::Users(us) if us.iter().any(|u|u.id==t.id&&u.voice_channel<0)),
+    )
+    .await?;
+    Ok(())
+}
+async fn test_media_packet(
+    sender: &mut Socket,
+    receiver: &mut Socket,
+    from: u8,
+    to: u8,
+    kind: u8,
+) -> Result<()> {
+    sender
+        .send(Message::binary(media(kind, 1u16 << to, 35, b"call-test")))
+        .await?;
+    timeout(Duration::from_secs(5), async {
+        loop {
+            if let Message::Binary(data) = receiver.next().await.ok_or_else(|| anyhow!("EOF"))?? {
+                ensure!(unpack(&data) == Some((kind, from as u16, 35, &b"call-test"[..])));
+                return Ok::<(), anyhow::Error>(());
+            }
+        }
+    })
+    .await?
+}

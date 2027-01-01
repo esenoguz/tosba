@@ -2,6 +2,7 @@
 use super::*;
 use crate::settings::Settings;
 use std::hash::{DefaultHasher, Hash, Hasher};
+mod games;
 
 const CLASS: *const u16 = w!("Tosba.VoiceOverlay");
 const CLEAR: u32 = 0x010103;
@@ -58,6 +59,7 @@ impl Layout {
 }
 
 pub(super) struct Overlay {
+    game: games::Detector,
     hwnd: HWND,
     previous: Option<(Layout, u64)>,
     foreground: HWND,
@@ -68,6 +70,7 @@ pub(super) struct Overlay {
 impl Overlay {
     pub(super) fn new() -> Self {
         Self {
+            game: games::Detector::default(),
             hwnd: null_mut(),
             previous: None,
             foreground: null_mut(),
@@ -133,7 +136,13 @@ impl Overlay {
             self.hide();
             return;
         }
+        let foreground = GetForegroundWindow();
         let down = (1..=254).contains(&s.overlay_key) && GetAsyncKeyState(s.overlay_key as i32) < 0;
+        if foreground.is_null() || (s.overlay_games_only && !self.game.matches(foreground)) {
+            self.held = down;
+            self.hide();
+            return;
+        }
         if down && !self.held {
             self.hidden = !self.hidden;
         }
@@ -148,10 +157,6 @@ impl Overlay {
             return;
         }
 
-        let foreground = GetForegroundWindow();
-        if foreground.is_null() {
-            return;
-        }
         let monitor = MonitorFromWindow(foreground, MONITOR_DEFAULTTOPRIMARY);
         let mut info = MONITORINFO {
             cbSize: size_of::<MONITORINFO>() as u32,
@@ -360,6 +365,12 @@ mod tests {
                     path: None,
                     name: "A".into(),
                     skin: Some(1),
+                    watcher: None,
+                    seat: (0, 0),
+                    server_muted: false,
+                    deafened: false,
+                    protected: false,
+                    voice_rights: Default::default(),
                     presence: Default::default(),
                     voice_since: 0,
                     voice: true,
@@ -372,6 +383,12 @@ mod tests {
                     path: None,
                     name: "B".into(),
                     skin: None,
+                    watcher: None,
+                    seat: (0, 0),
+                    server_muted: false,
+                    deafened: false,
+                    protected: false,
+                    voice_rights: Default::default(),
                     presence: Default::default(),
                     voice_since: 0,
                     voice: true,

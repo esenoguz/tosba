@@ -17,20 +17,22 @@ pub(super) const SKINS: [&str; 10] = [
     "Çark",
     "Lila",
 ];
-const CHARACTER_TAB: usize = 7;
+const CHARACTER_TAB: usize = 5;
 const SECTIONS: [(&str, &str); 8] = [
     ("Hesabım", "\u{e77b}"),
     ("Ses ve mikrofon", "\u{e720}"),
     ("Ekran paylaşımı", "\u{e7f4}"),
     ("Bağlantı", "\u{e701}"),
     ("Oyun içi katman", "\u{e7fc}"),
-    ("Profil fotoğrafı", "\u{e722}"),
-    ("Masaüstü ekibi", "\u{e716}"),
     ("Karakterim", "\u{e8d4}"),
+    ("Masaüstü ekibi", "\u{e716}"),
+    ("Kısayollar", "\u{e765}"),
 ];
 #[derive(Copy, Clone, PartialEq, Eq)]
 enum Key {
     Tab(usize),
+    Shortcut(usize),
+    ResetKeys,
     Exit,
     Save,
     Remember,
@@ -60,6 +62,7 @@ enum Key {
     CrewFullscreen,
     CrewBind,
     Overlay,
+    GamesOnly,
     SpeakersOnly,
     ShowNames,
     Corner,
@@ -106,9 +109,58 @@ fn metrics(w: i32, h: i32) -> (i32, i32, i32, i32) {
 }
 pub(super) fn name_rect(w: i32, h: i32) -> RECT {
     let (_, x, y, b) = metrics(w, h);
-    rect(x + 12, y + 108, b - 24, 23)
+    rect(x + 148, y + 108, b - 178, 23)
 }
-fn key_name(key: u32) -> String {
+const COMMANDS: [(&str, &str, Key); 10] = [
+    ("Mikrofonu aç / kapat", "Ctrl + Shift + ", Shortcut(0)),
+    ("Kulaklığı aç / kapat", "Ctrl + Shift + ", Shortcut(1)),
+    ("Ses kanalından ayrıl", "Ctrl + Shift + ", Shortcut(2)),
+    ("Bas konuş", "", Bind),
+    ("Masaüstü ekibini göster / gizle", "", CrewBind),
+    ("Oyun içi katmanı göster / gizle", "", OverlayBind),
+    ("Ayarları aç", "Ctrl + ", Shortcut(6)),
+    ("Paylaşım listesini yenile", "", Shortcut(9)),
+    ("Kontrolü kabul et", "", Shortcut(7)),
+    ("Kontrolü geri al", "Ctrl + Shift + ", Shortcut(8)),
+];
+fn binding(s: &mut Settings, k: Key) -> &mut u32 {
+    match k {
+        Bind => &mut s.ptt_key,
+        CrewBind => &mut s.crew_key,
+        OverlayBind => &mut s.overlay_key,
+        Shortcut(0) => &mut s.mute_key,
+        Shortcut(1) => &mut s.deafen_key,
+        Shortcut(2) => &mut s.leave_key,
+        Shortcut(6) => &mut s.preferences_key,
+        Shortcut(7) => &mut s.accept_key,
+        Shortcut(8) => &mut s.revoke_key,
+        Shortcut(9) => &mut s.refresh_key,
+        _ => unreachable!(),
+    }
+}
+fn conflict(s: &mut Settings) -> bool {
+    let mut used = Vec::new();
+    for (_, prefix, k) in COMMANDS {
+        let pair = (prefix, *binding(s, k));
+        if used.contains(&pair) {
+            return true;
+        }
+        used.push(pair);
+    }
+    false
+}
+#[test]
+fn shortcuts_are_unique_and_persisted() {
+    let mut d = Settings::default();
+    assert!(!conflict(&mut d));
+    d.deafen_key = d.mute_key;
+    assert!(conflict(&mut d));
+    d.deafen_key = 0x50;
+    let mut saved: Settings = serde_json::from_str(&serde_json::to_string(&d).unwrap()).unwrap();
+    assert_eq!(saved.deafen_key, 0x50);
+    assert!(!conflict(&mut saved));
+}
+pub(super) fn key_name(key: u32) -> String {
     let mut name = [0u16; 64];
     unsafe {
         let scan = MapVirtualKeyW(key, MAPVK_VK_TO_VSC_EX);
@@ -143,6 +195,9 @@ impl Prefs {
             .map(|p| p.0)
     }
     fn slide(&mut self, k: Key, x: i32) {
+        if k == Sense && self.data.auto_sensitivity {
+            return;
+        }
         if let Some((lo, hi)) = k.range() {
             let Some((_, r)) = self.hits.iter().find(|p| p.0 == k) else {
                 return;
@@ -231,7 +286,6 @@ impl Prefs {
             close,
             LINE_TEXT | DT_CENTER,
         );
-        txt(f.small, MUTED, "ESC", close.left + 5, close.bottom, 34, 20);
         let hot = self.hot;
         let expanded = self.dropdown.as_ref().map(|d| d.key);
         let hits = std::cell::RefCell::new(&mut self.hits);
@@ -292,19 +346,41 @@ impl Prefs {
             let yy = y + yy;
             let (min, max) = k.range().unwrap();
             let z = x + 6 + (width - 12) * (value - min) as i32 / (max - min) as i32;
-            txt(f.small, MUTED, title, x, yy, width - 52, 20);
+            let disabled = k == Sense && s.auto_sensitivity;
+            let dim = rgb(0x94979f);
+            txt(
+                f.small,
+                if disabled { dim } else { MUTED },
+                title,
+                x,
+                yy,
+                width - 52,
+                20,
+            );
             draw(
                 dc,
                 f.small,
-                TEXT,
+                if disabled { dim } else { TEXT },
                 &format!("%{value}"),
                 rect(x + width - 52, yy, 52, 20),
                 LINE_TEXT | DT_RIGHT,
             );
-            hits.borrow_mut().push((k, rect(x, yy + 20, width, 26)));
+            if !disabled {
+                hits.borrow_mut().push((k, rect(x, yy + 20, width, 26)));
+            }
             panel(dc, rect(x + 4, yy + 31, width - 8, 5), rgb(0x50535b), 2);
-            panel(dc, rect(x + 4, yy + 31, z - x - 3, 5), BRAND, 2);
-            panel(dc, rect(z - 5, yy + 24, 10, 19), TEXT, 3);
+            panel(
+                dc,
+                rect(x + 4, yy + 31, z - x - 3, 5),
+                if disabled { rgb(0x686b73) } else { BRAND },
+                2,
+            );
+            panel(
+                dc,
+                rect(z - 5, yy + 24, 10, 19),
+                if disabled { dim } else { TEXT },
+                3,
+            );
         };
         let hint = |text: &str, yy| {
             draw(
@@ -318,31 +394,132 @@ impl Prefs {
         };
         match self.tab {
             0 => {
-                txt(f.small, MUTED, "KULLANICI ADI", x, y + 72, b, 22);
-                panel(dc, rect(x, y + 99, b, 42), FIELD, 6);
-                hint(
-                    "Adını değiştirdiğinde yeniden bağlanırsın ve açık yayın durur.",
-                    151,
+                panel(dc, rect(x, y + 62, b, 146), DEEP, 14);
+                let (left, top, size) = (x + 21, y + 88, 92);
+                panel(
+                    dc,
+                    rect(left - 4, top - 4, size + 8, size + 8),
+                    rgb(0x43465c),
+                    50,
                 );
-                toggle(Remember, "Beni hatırla", x, 199, b, s.remember);
+                let name = self.profile.as_deref().unwrap_or(&s.name);
+                let photo = match self.photo.as_deref() {
+                    Some("") => false,
+                    Some(data) => {
+                        super::photos::preview(dc, data, left, top, size);
+                        true
+                    }
+                    None => {
+                        self.profile.is_some()
+                            && super::photos::draw_cached(dc, name, left, top, size)
+                    }
+                };
+                if !photo {
+                    let r = rect(left, top, size, size);
+                    panel(dc, r, BRAND, size / 2);
+                    let initial = name
+                        .chars()
+                        .next()
+                        .unwrap_or('?')
+                        .to_uppercase()
+                        .to_string();
+                    draw(dc, f.display, TEXT, &initial, r, LINE_TEXT | DT_CENTER);
+                }
+                let col = x + 136;
+                txt(f.small, MUTED, "KULLANICI ADI", col, y + 74, b - 154, 20);
+                panel(dc, rect(col, y + 99, b - 154, 41), FIELD, 7);
+                if self.profile.is_some() {
+                    hits.borrow_mut()
+                        .push((PickPhoto, rect(left, top, size, size)));
+                    let badge = rect(left + 64, top + 63, 32, 32);
+                    panel(dc, rect(left + 61, top + 60, 38, 38), DEEP, 19);
+                    panel(
+                        dc,
+                        badge,
+                        if hot == Some(PickPhoto) { BRAND } else { FIELD },
+                        16,
+                    );
+                    draw(
+                        dc,
+                        f.symbols,
+                        TEXT,
+                        "\u{e722}",
+                        badge,
+                        LINE_TEXT | DT_CENTER,
+                    );
+                    let choose = rect(col, y + 152, 174, 36);
+                    hits.borrow_mut().push((PickPhoto, choose));
+                    panel(
+                        dc,
+                        choose,
+                        if hot == Some(PickPhoto) {
+                            rgb(0x6976ff)
+                        } else {
+                            BRAND
+                        },
+                        7,
+                    );
+                    draw(
+                        dc,
+                        f.strong,
+                        TEXT,
+                        if photo {
+                            "Fotoğrafı değiştir"
+                        } else {
+                            "Fotoğraf ekle"
+                        },
+                        choose,
+                        LINE_TEXT | DT_CENTER,
+                    );
+                    if photo {
+                        let remove = rect(col + 186, y + 152, 100, 36);
+                        hits.borrow_mut().push((RemovePhoto, remove));
+                        if hot == Some(RemovePhoto) {
+                            panel(dc, remove, DANGER, 7);
+                        }
+                        draw(dc, f.strong, RED, "Kaldır", remove, LINE_TEXT | DT_CENTER);
+                    } else {
+                        txt(
+                            f.small,
+                            MUTED,
+                            "PNG, JPG, BMP",
+                            col + 188,
+                            y + 152,
+                            b - 336,
+                            36,
+                        );
+                    }
+                } else {
+                    txt(
+                        f.small,
+                        MUTED,
+                        "Fotoğraf eklemek için giriş yap.",
+                        col,
+                        y + 151,
+                        b - 154,
+                        36,
+                    );
+                }
                 hint(
-                    "Parolanı bu bilgisayarda Windows hesabınla şifreleyerek saklar.",
-                    239,
+                    "Adını değiştirirsen yeniden bağlanırsın ve açık yayın durur.",
+                    219,
                 );
+                toggle(Remember, "Beni hatırla", x, 251, b, s.remember);
+                panel(dc, rect(x, y + 294, b, 1), LINE, 0);
                 toggle(
                     Startup,
                     "Windows açıldığında Tosba’yı başlat",
                     x,
-                    288,
+                    300,
                     b,
                     s.startup,
                 );
-                toggle(Tray, "Sistem tepsisine küçült", x, 332, b, s.tray);
+                toggle(Tray, "Sistem tepsisine küçült", x, 343, b, s.tray);
                 toggle(
                     CloseMinimize,
                     "× düğmesiyle küçült",
                     x,
-                    376,
+                    386,
                     b,
                     s.minimize_on_close,
                 );
@@ -352,7 +529,7 @@ impl Prefs {
                     } else {
                         "× düğmesi Tosba’yı kapatır ve görüşmeyi sonlandırır."
                     },
-                    416,
+                    425,
                 );
             }
             1 => {
@@ -471,9 +648,7 @@ impl Prefs {
                         half,
                         s.auto_sensitivity,
                     );
-                    if !s.auto_sensitivity {
-                        slider(Sense, "Hassasiyet", s.sensitivity, right, 366, half);
-                    }
+                    slider(Sense, "Hassasiyet", s.sensitivity, right, 366, half);
                 }
             }
             2 => {
@@ -538,12 +713,20 @@ impl Prefs {
                 }
             }
             4 => {
-                toggle(Overlay, "Oyun içi katmanı etkinleştir", x, 74, b, s.overlay);
+                toggle(Overlay, "Oyun içi katmanı etkinleştir", x, 58, b, s.overlay);
+                toggle(
+                    GamesOnly,
+                    "Sadece oyun içinde etkinleştir",
+                    x,
+                    99,
+                    b,
+                    s.overlay_games_only,
+                );
                 toggle(
                     SpeakersOnly,
                     "Yalnızca konuşanlar",
                     x,
-                    121,
+                    144,
                     half,
                     s.overlay_speakers,
                 );
@@ -551,17 +734,17 @@ impl Prefs {
                     ShowNames,
                     "Kullanıcı adları",
                     right,
-                    121,
+                    144,
                     half,
                     s.overlay_names,
                 );
-                panel(dc, rect(x, y + 174, b, 1), LINE, 0);
+                panel(dc, rect(x, y + 190, b, 1), LINE, 0);
                 select(
                     Corner,
                     "KONUM",
                     CORNERS[s.overlay_corner as usize],
                     x,
-                    193,
+                    204,
                     half,
                 );
                 select(
@@ -569,7 +752,7 @@ impl Prefs {
                     "FOTOĞRAF BOYUTU",
                     &format!("{} px", s.overlay_size),
                     right,
-                    193,
+                    204,
                     half,
                 );
                 let key = key_name(s.overlay_key);
@@ -582,108 +765,41 @@ impl Prefs {
                         &key
                     },
                     x,
-                    274,
+                    282,
                     half,
                 );
-                slider(Opacity, "Opaklık", s.overlay_opacity, right, 281, half);
-                let link = rect(x, y + 365, b, 42);
-                hits.borrow_mut().push((Tab(6), link));
-                panel(dc, link, if hot == Some(Tab(6)) { FIELD } else { PANEL }, 7);
-                txt(
-                    f.strong,
-                    TEXT,
-                    "Oyun içi karakter ayarları",
-                    x + 12,
-                    link.top,
-                    b - 155,
-                    42,
-                );
-                let key = key_name(s.crew_key);
-                draw(
-                    dc,
-                    f.small,
-                    MUTED,
-                    if s.crew { &key } else { "Kapalı" },
-                    rect(link.right - 140, link.top, 100, 42),
-                    LINE_TEXT | DT_RIGHT,
-                );
-                draw(
-                    dc,
-                    f.symbols,
-                    MUTED,
-                    "\u{e76c}",
-                    rect(link.right - 32, link.top, 28, 42),
-                    LINE_TEXT | DT_CENTER,
-                );
-            }
-            5 => {
-                let name = self.profile.as_deref().unwrap_or_default();
-                let cx = x + b / 2;
-                panel(dc, rect(x, y + 75, b, 195), PANEL, 10);
-                let top = y + 99;
-                let size = 104;
-                let left = cx - size / 2;
-                panel(
-                    dc,
-                    rect(left - 4, top - 4, size + 8, size + 8),
-                    DEEP,
-                    size / 2 + 4,
-                );
-                match self.photo.as_deref() {
-                    None => avatar(dc, f, name, left, top, size),
-                    Some("") => {
-                        let r = rect(left, top, size, size);
-                        panel(dc, r, BRAND, size / 2);
-                        let initial = name
-                            .chars()
-                            .next()
-                            .unwrap_or('?')
-                            .to_uppercase()
-                            .to_string();
-                        draw(dc, f.display, TEXT, &initial, r, LINE_TEXT | DT_CENTER);
-                    }
-                    Some(photo) => super::photos::preview(dc, photo, left, top, size),
-                }
-                draw(
-                    dc,
-                    f.heading,
-                    TEXT,
-                    name,
-                    rect(x + 12, y + 215, b - 24, 35),
-                    LINE_TEXT | DT_CENTER,
-                );
-                for (key, caption, left, bg, fg) in [
-                    (PickPhoto, "Fotoğraf seç", x, BRAND, TEXT),
-                    (RemovePhoto, "Fotoğrafı kaldır", right, FIELD, RED),
-                ] {
-                    let r = rect(left, y + 290, half, 40);
-                    hits.borrow_mut().push((key, r));
-                    panel(
-                        dc,
-                        r,
-                        if hot == Some(key) {
-                            if key == PickPhoto {
-                                rgb(0x6976ff)
-                            } else {
-                                DANGER
-                            }
-                        } else {
-                            bg
-                        },
-                        6,
+                slider(Opacity, "Opaklık", s.overlay_opacity, right, 289, half);
+                if self.profile.is_some() {
+                    let link = rect(x, y + 366, b, 42);
+                    hits.borrow_mut().push((Tab(6), link));
+                    panel(dc, link, if hot == Some(Tab(6)) { FIELD } else { PANEL }, 7);
+                    txt(
+                        f.strong,
+                        TEXT,
+                        "Oyun içi karakter ayarları",
+                        x + 12,
+                        link.top,
+                        b - 155,
+                        42,
                     );
-                    draw(dc, f.strong, fg, caption, r, LINE_TEXT | DT_CENTER);
+                    let key = key_name(s.crew_key);
+                    draw(
+                        dc,
+                        f.small,
+                        MUTED,
+                        if s.crew { &key } else { "Kapalı" },
+                        rect(link.right - 140, link.top, 100, 42),
+                        LINE_TEXT | DT_RIGHT,
+                    );
+                    draw(
+                        dc,
+                        f.symbols,
+                        MUTED,
+                        "\u{e76c}",
+                        rect(link.right - 32, link.top, 28, 42),
+                        LINE_TEXT | DT_CENTER,
+                    );
                 }
-                hint(
-                    match self.photo.as_deref() {
-                        Some("") => {
-                            "Kaydettiğinde fotoğrafın kaldırılır ve adının ilk harfi görünür."
-                        }
-                        Some(_) => "Yeni fotoğrafını arkadaşlarınla paylaşmak için Kaydet’e tıkla.",
-                        None => "Fotoğrafın sohbetlerde ve ses kanalında adının yanında görünür.",
-                    },
-                    355,
-                );
             }
             6 => {
                 panel(dc, rect(x, y + 72, b, 96), rgb(0x1e1f22), 10);
@@ -759,6 +875,52 @@ impl Prefs {
                         locate,
                         LINE_TEXT | DT_CENTER,
                     );
+                }
+            }
+            7 => {
+                let mut draft = s.clone();
+                let reset = rect(x + b - 158, y + 63, 158, 30);
+                hits.borrow_mut().push((ResetKeys, reset));
+                panel(
+                    dc,
+                    reset,
+                    if hot == Some(ResetKeys) { LINE } else { FIELD },
+                    6,
+                );
+                draw(
+                    dc,
+                    f.strong,
+                    TEXT,
+                    "Varsayılana dön",
+                    reset,
+                    LINE_TEXT | DT_CENTER,
+                );
+                txt(f.small, MUTED, "EYLEM", x, y + 65, b - 168, 26);
+                let step = ((h - 72 - y - 101) / COMMANDS.len() as i32).clamp(32, 48);
+                for (i, (title, prefix, k)) in COMMANDS.iter().copied().enumerate() {
+                    let top = y + 101 + i as i32 * step;
+                    let r = rect(x + b - 182, top + 2, 182, step - 5);
+                    hits.borrow_mut().push((k, r));
+                    txt(f.body, TEXT, title, x, top, b - 188, step);
+                    let capture = self.capture == Some(k);
+                    panel(
+                        dc,
+                        r,
+                        if capture {
+                            BRAND
+                        } else if hot == Some(k) {
+                            LINE
+                        } else {
+                            FIELD
+                        },
+                        6,
+                    );
+                    let caption = if capture {
+                        "Bir tuşa bas…".into()
+                    } else {
+                        format!("{prefix}{}", key_name(*binding(&mut draft, k)))
+                    };
+                    draw(dc, f.strong, TEXT, &caption, r, LINE_TEXT | DT_CENTER);
                 }
             }
             CHARACTER_TAB => {
@@ -891,7 +1053,15 @@ impl Prefs {
             6,
         );
         draw(dc, f.strong, TEXT, "Kaydet", save, LINE_TEXT | DT_CENTER);
-        let hint = if self.tab == CHARACTER_TAB {
+        let hint = if self.tab == 7 {
+            "Değiştirmek için bir tuşa tıkla."
+        } else if self.tab == 0 && self.photo.is_some() {
+            if self.photo.as_deref() == Some("") {
+                "Kaydettiğinde profil fotoğrafın kaldırılır."
+            } else {
+                "Yeni fotoğrafın kaydedilmeye hazır."
+            }
+        } else if self.tab == CHARACTER_TAB {
             "Kaydettiğinde arkadaşların da bu karakteri görür."
         } else {
             "Esc ile kaydetmeden çık"
@@ -983,19 +1153,9 @@ impl Ui {
             let reconnect = current.as_ref().is_some_and(|old| {
                 old != &name || p.data.server_only != settings::get().server_only
             });
-            if p.data.crew
-                && ((p.data.ptt && p.data.crew_key == p.data.ptt_key)
-                    || (p.data.overlay && p.data.crew_key == p.data.overlay_key))
-            {
-                p.error = "Karakterler için farklı bir kısayol seç.".into();
-                p.tab = 6;
-                self.prefs.replace(Some(p));
-                self.layout();
-                return;
-            }
-            if p.data.overlay && p.data.ptt && p.data.overlay_key == p.data.ptt_key {
-                p.error = "Bas konuş ve katman için farklı tuşlar seç.".into();
-                p.tab = 4;
+            if conflict(&mut p.data) {
+                p.error = "Aynı kısayolu iki işlemde kullanamazsın.".into();
+                p.tab = if p.profile.is_some() { 7 } else { 4 };
                 self.prefs.replace(Some(p));
                 self.layout();
                 return;
@@ -1104,6 +1264,7 @@ impl Ui {
             CrewChat => s.crew_chat = !s.crew_chat,
             CrewFullscreen => s.crew_fullscreen = !s.crew_fullscreen,
             Overlay => s.overlay = !s.overlay,
+            GamesOnly => s.overlay_games_only = !s.overlay_games_only,
             SpeakersOnly => s.overlay_speakers = !s.overlay_speakers,
             ShowNames => s.overlay_names = !s.overlay_names,
             PickPhoto => {
@@ -1114,7 +1275,13 @@ impl Ui {
             RemovePhoto => {
                 p.photo = Some(String::new());
             }
-            Bind | OverlayBind | CrewBind => p.capture = Some(k),
+            ResetKeys => {
+                let mut d = Settings::default();
+                for (_, _, key) in COMMANDS {
+                    *binding(s, key) = *binding(&mut d, key);
+                }
+            }
+            Shortcut(_) | Bind | OverlayBind | CrewBind => p.capture = Some(k),
             _ if k.range().is_some() => {
                 p.slide(k, x);
                 p.drag = Some(k);
@@ -1220,7 +1387,10 @@ impl Ui {
         let key = message.wParam as u16;
         let mut guard = self.prefs.borrow_mut();
         let Some(p) = guard.as_mut() else {
-            if key == VK_OEM_COMMA && GetKeyState(VK_CONTROL as i32) < 0 {
+            if GetKeyState(VK_CONTROL as i32) < 0
+                && GetKeyState(VK_SHIFT as i32) >= 0
+                && key as u32 == settings::get().preferences_key
+            {
                 drop(guard);
                 self.open_preferences();
                 return true;
@@ -1241,14 +1411,29 @@ impl Ui {
                 return true;
             }
         }
-        if let Some(binding) = p.capture.take() {
+        if let Some(k) = p.capture.take() {
+            if matches!(key, VK_CONTROL | VK_SHIFT | VK_MENU | VK_LWIN | VK_RWIN) {
+                p.capture = Some(k);
+                return true;
+            }
             if key != VK_ESCAPE {
-                if binding == CrewBind {
-                    p.data.crew_key = key as u32;
-                } else if binding == OverlayBind {
-                    p.data.overlay_key = key as u32;
+                if matches!(key, VK_TAB | VK_RETURN | VK_BACK)
+                    || (matches!(k, Shortcut(7 | 9)) && !(VK_F1..=VK_F12).contains(&key))
+                    || (k == Shortcut(6) && matches!(key, VK_A | VK_C | VK_V | VK_X | VK_Z | VK_Y))
+                {
+                    p.error = if matches!(k, Shortcut(7 | 9)) {
+                        "F1–F12 arasında bir tuş seç."
+                    } else {
+                        "Bu tuş başka bir işlem için ayrıldı."
+                    }
+                    .into();
                 } else {
-                    p.data.ptt_key = key as u32;
+                    *binding(&mut p.data, k) = key as u32;
+                    p.error = if conflict(&mut p.data) {
+                        "Bu kısayol zaten kullanılıyor.".into()
+                    } else {
+                        String::new()
+                    };
                 }
             }
             InvalidateRect(self.hwnd, null(), 0);
@@ -1324,7 +1509,7 @@ impl Ui {
             let mut guard = self.prefs.borrow_mut();
             let p = guard.as_mut().unwrap();
             ensure!(p.sections() == 5, "no profile before login");
-            p.profile = Some("SesFormTest".to_string());
+            p.profile = Some("Deniz".to_string());
         }
         for (w, h) in [(800, 514), (1160, 708)] {
             let dc = CreateCompatibleDC(null_mut());
@@ -1357,6 +1542,17 @@ impl Ui {
                 }
                 panel(dc, rect(0, 0, w, h), BG, 0);
                 p.paint(dc, &Fonts::new(96), w, h);
+                if i == 0 {
+                    let f = Fonts::new(96);
+                    draw(
+                        dc,
+                        f.body,
+                        TEXT,
+                        p.profile.as_deref().unwrap(),
+                        name_rect(w, h),
+                        LINE_TEXT,
+                    );
+                }
                 for (key, r) in &p.hits {
                     ensure!(
                         r.top >= 0 && r.left >= 0 && r.right <= w && r.bottom <= h,
@@ -1372,6 +1568,19 @@ impl Ui {
                     format!("target/ses-settings-{w}-{i}.raw"),
                     std::slice::from_raw_parts(bits as *const u8, (w * h * 4) as usize),
                 )?;
+                if i == 1 {
+                    ensure!(
+                        p.data.auto_sensitivity && !p.hits.iter().any(|(key, _)| *key == Sense)
+                    );
+                    let prior = p.data.sensitivity;
+                    p.slide(Sense, w);
+                    ensure!(p.data.sensitivity == prior);
+                    p.data.auto_sensitivity = false;
+                    p.paint(dc, &Fonts::new(96), w, h);
+                    ensure!(p.hits.iter().any(|(key, _)| *key == Sense));
+                    p.slide(Sense, w);
+                    ensure!(p.data.sensitivity == 100);
+                }
                 if i == 2 {
                     let mut menu = Dropdown::open(Resolution, &p.data)?;
                     menu.navigate(VK_DOWN);
@@ -1386,12 +1595,16 @@ impl Ui {
                     ensure!(p.data.resolution == 1080, "dropdown keyboard navigation");
                 }
                 if i == 4 {
+                    ensure!(
+                        p.data.overlay_games_only
+                            && p.hits.iter().any(|(key, _)| *key == GamesOnly)
+                    );
                     p.slide(Opacity, 0);
                     ensure!(p.data.overlay_opacity == 20, "opacity minimum");
                     p.slide(Opacity, w);
                     ensure!(p.data.overlay_opacity == 100, "opacity maximum");
                 }
-                if i == 5 {
+                if i == 0 {
                     // A synthetic black thumbnail exercises the draft before upload.
                     p.photo = Some("A".repeat(16384));
                     p.paint(dc, &Fonts::new(96), w, h);
@@ -1462,6 +1675,12 @@ impl Ui {
                 name: "Deniz".into(),
                 voice: false,
                 voice_channel: -1,
+                watcher: None,
+                seat: (0, 0),
+                server_muted: false,
+                deafened: false,
+                protected: false,
+                voice_rights: Default::default(),
                 presence: Default::default(),
                 voice_since: 0,
                 muted: false,

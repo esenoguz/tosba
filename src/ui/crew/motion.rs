@@ -160,6 +160,62 @@ fn duet(id: usize, t: u64, right: bool) -> (usize, Fx, i32) {
 }
 
 impl Actor {
+    // All participants use the server's voice join timestamp. No local spawn
+    // timer, so restoring a hidden sprite doesn't replay a welcome.
+    pub(super) fn greet(
+        &mut self,
+        p: &mut Paint,
+        ms: u64,
+        slot: usize,
+        guest: usize,
+        center: i32,
+        lane: i32,
+        step: i32,
+    ) {
+        let distance = guest as i32 - slot as i32;
+        let gap = lane.min(86);
+        let target = center + distance * (lane - gap);
+        let from = if self.origin == i32::MIN {
+            center
+        } else {
+            self.origin
+        };
+        let stride = step.saturating_mul(2).max(1);
+        self.x = from + (target - from).clamp(-stride, stride);
+        self.origin = self.x;
+        self.returning = true;
+        p.width = gap.clamp(72, W);
+        p.left = if distance == 0 {
+            guest > 0
+        } else {
+            distance < 0
+        };
+        p.phase = (ms / 95 % 8) as u8;
+        let t = ms + slot as u64 * 73;
+        if self.x != target {
+            p.frame = STEPS[(t / 95 % 4) as usize];
+            p.dy -= jump(t, 290, 6);
+            p.fx = Fx::Spark;
+        } else {
+            p.frame = if (t / 260) % 2 == 0 { 5 } else { 8 };
+            p.dy -= jump(
+                t,
+                if distance == 0 { 500 } else { 390 },
+                if distance == 0 { 14 } else { 10 },
+            );
+            p.fx = if distance == 0 {
+                Fx::Star
+            } else if t % 960 < 480 {
+                Fx::Heart
+            } else {
+                Fx::Spark
+            };
+        }
+        if p.talk {
+            p.fx = Fx::Voice;
+            p.frame = if p.phase >= 4 { 5 } else { 0 };
+        }
+    }
     pub(super) fn sample(
         &mut self,
         ms: u64,

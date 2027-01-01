@@ -93,7 +93,7 @@ impl Ui {
                     let _ = self.bridge.actions.send(Action::SetPresence(value));
                 }
             }
-        } else if !s.switching && (RAIL..s.side() - 90).contains(&pt.x) && pt.y >= h - 55 {
+        } else if !s.switching && (RAIL..s.side() - 116).contains(&pt.x) && pt.y >= h - 55 {
             self.presence_menu.set(true);
         } else {
             return false;

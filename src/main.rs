@@ -1,5 +1,6 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod client;
+mod control;
 mod device;
 mod live;
 mod model;

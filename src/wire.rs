@@ -11,6 +11,8 @@ pub const HEADER: usize = 11;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct User {
     #[serde(default)]
+    pub assistance: Option<bool>,
+    #[serde(default)]
     pub presence: Presence,
     pub id: u8,
     pub session: u64,
@@ -22,6 +24,12 @@ pub struct User {
     #[serde(default)]
     pub voice_since: u64,
     pub muted: bool,
+    #[serde(default)]
+    pub server_muted: bool,
+    #[serde(default)]
+    pub voice_rights: VoiceRights,
+    #[serde(default)]
+    pub protected: bool,
     pub sharing: bool,
     pub watching: bool,
 }
@@ -40,7 +48,11 @@ pub struct Channel {
 
 #[derive(Serialize, Deserialize)]
 pub enum Request {
+    AssistanceReady,
+    Control(u8, u64, u64, Control),
     SetPresence(Presence),
+    SetVoiceRight(i64, Role, u8, bool),
+    Moderate(u8, u64, VoiceAdmin),
     Admin,
     RenameSpace(String),
     SetRole {
@@ -69,6 +81,8 @@ pub enum Request {
     SharedCrew,
     Expression(u8),
     CheckUpdate,
+    Browse(i64),
+    CreateAndBrowse(String),
     Spaces,
     CreateSpace(String),
     AddMember(String),
@@ -103,6 +117,7 @@ pub enum Request {
 
 #[derive(Serialize, Deserialize)]
 pub enum Reply {
+    Control(u8, u64, u64, Control),
     Whisper {
         from: String,
         to: String,
@@ -160,6 +175,13 @@ pub enum Reply {
         id: u8,
         turn_user: String,
         turn_pass: String,
+    },
+    Browsing {
+        media_space: i64,
+        media_role: Role,
+        channel: String,
+        media: Vec<User>,
+        chat: Vec<User>,
     },
     Users(Vec<User>),
     Chat(Post),
@@ -235,6 +257,28 @@ pub enum Presence {
     Busy,
     Gaming,
 }
+pub const CONTROL_BATCH: usize = 32;
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub enum Control {
+    Offer,
+    Accept,
+    End,
+    Alive,
+    Input(Vec<Gesture>),
+}
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum Gesture {
+    Pointer {
+        x: u16,
+        y: u16,
+        buttons: u8,
+        wheel: i16,
+    },
+    Key {
+        vk: u8,
+        down: bool,
+    },
+}
 pub const FILE_LIMIT: u64 = 20 * 1024 * 1024;
 pub const FILE_CHUNK: usize = 192 * 1024;
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -256,4 +300,27 @@ pub enum Role {
     #[default]
     Member,
     ReadOnly,
+}
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub enum VoiceAdmin {
+    Mute(bool),
+    Disconnect,
+    Move(i64),
+}
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct VoiceRights(pub [u8; 3]);
+impl Default for VoiceRights {
+    fn default() -> Self {
+        Self([7, 0, 0])
+    }
+}
+impl VoiceRights {
+    pub fn mask(self, role: Role) -> u8 {
+        match role {
+            Role::Owner => 7,
+            Role::Admin => self.0[0],
+            Role::Member => self.0[1],
+            Role::ReadOnly => self.0[2],
+        }
+    }
 }

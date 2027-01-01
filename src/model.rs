@@ -6,7 +6,11 @@ pub enum UploadSource {
     Image(Vec<u8>),
 }
 pub enum Action {
+    OfferControl(u8, u64, crate::control::Permit),
     SetPresence(crate::wire::Presence),
+    SetVoiceRight(i64, Role, u8, bool),
+    Moderate(u8, u64, crate::wire::VoiceAdmin),
+    Deafen(bool),
     Admin,
     RenameSpace(String),
     SetRole {
@@ -68,6 +72,12 @@ pub enum VoicePath {
 
 #[derive(Debug, Clone)]
 pub struct Member {
+    pub seat: (u8, u64),
+    pub server_muted: bool,
+    pub deafened: bool,
+    pub protected: bool,
+    pub voice_rights: crate::wire::VoiceRights,
+    pub watcher: Option<(u8, u64)>,
     pub presence: crate::wire::Presence,
     pub path: Option<VoicePath>,
     pub name: String,
@@ -128,6 +138,12 @@ pub enum Event {
     },
     Disconnected(String),
     Status(String),
+    Browsing {
+        space: i64,
+        channel: String,
+        chat: Vec<Member>,
+        media: Vec<Member>,
+    },
     Members(Vec<Member>),
     Message(Post),
     Past(Post),

@@ -346,7 +346,7 @@ impl Ui {
                         panel(dc, rect(RAIL + 2, y + 9, 4, 16), rgb(0xf2bd58), 2);
                     }
                     let selected = if voice {
-                        s.own().is_some_and(|m| m.voice_channel == id)
+                        s.chat_own().is_some_and(|m| m.voice_channel == id)
                     } else {
                         id == s.text_id
                     };
@@ -402,7 +402,7 @@ impl Ui {
                         draw(
                             dc,
                             f.symbols,
-                            MUTED,
+                            if m.server_muted { RED } else { MUTED },
                             "\u{e74f}",
                             rect(s.side() - 36, y, 22, ROW),
                             LINE_TEXT,
@@ -574,7 +574,7 @@ impl Ui {
         }
     }
     pub(super) unsafe fn social_event(&self, msg: u32, wp: WPARAM, lp: LPARAM) -> bool {
-        if !matches!(msg, WM_LBUTTONDOWN | WM_MOUSEWHEEL)
+        if !matches!(msg, WM_LBUTTONDOWN | WM_RBUTTONUP | WM_MOUSEWHEEL)
             || self.space_dialog.get().is_some()
             || self.prefs.borrow().is_some()
             || self.picker.borrow().is_some()
@@ -596,6 +596,92 @@ impl Ui {
         }
         let (x, y) = (point.x * 96 / dpi, point.y * 96 / dpi);
         let end = s.end(w);
+        if msg == WM_RBUTTONUP {
+            use crate::wire::VoiceAdmin::*;
+            if s.dm || self.editor.borrow().is_some() {
+                return false;
+            }
+            let rows = s.rows();
+            let pos = y - TOP
+                + s.side_scroll
+                    .min((TOP + rows.len() as i32 * ROW - h + 135).max(0));
+            let member =
+                if (RAIL..s.side()).contains(&x) && (HEADER..h - 129).contains(&y) && pos >= 0 {
+                    match rows.get((pos / ROW) as usize) {
+                        Some(Row::Speaker(m)) => Some(*m),
+                        _ => None,
+                    }
+                } else if x >= end && y >= FIRST_MEMBER && !s.collapsed {
+                    let row =
+                        ((h - FIRST_MEMBER - 8) / s.members.len().max(1) as i32).clamp(36, 48);
+                    s.members.get(((y - FIRST_MEMBER) / row) as usize)
+                } else {
+                    None
+                };
+            let (Some(m), Some(me)) = (member, s.chat_own()) else {
+                return false;
+            };
+            if m.seat == me.seat || m.protected || m.voice_channel < 0 {
+                return false;
+            }
+            let (id, session) = m.seat;
+            let rights = me.voice_rights.mask(s.role);
+            let mut items = Vec::new();
+            if rights & 1 != 0 {
+                items.push((
+                    if m.server_muted {
+                        "Susturmayı kaldır"
+                    } else {
+                        "Sunucuda sustur"
+                    }
+                    .to_owned(),
+                    Mute(!m.server_muted),
+                ))
+            }
+            if rights & 4 != 0 {
+                for (to, n) in std::iter::once((0, "genel")).chain(
+                    s.channels
+                        .iter()
+                        .filter(|c| c.voice)
+                        .map(|c| (c.id, c.name.as_str())),
+                ) {
+                    if to != m.voice_channel {
+                        items.push((format!("Taşı  ·  {}", n.replace('&', "&&")), Move(to)))
+                    }
+                }
+            }
+            if rights & 2 != 0 {
+                items.push(("Ses kanalından çıkar".into(), Disconnect))
+            }
+            if items.is_empty() {
+                return false;
+            }
+            drop(s);
+            let menu = CreatePopupMenu();
+            if menu.is_null() {
+                return false;
+            }
+            for (i, (label, _)) in items.iter().enumerate() {
+                AppendMenuW(menu, MF_STRING, i + 1, wide(label).as_ptr());
+            }
+            ClientToScreen(self.hwnd, &mut point);
+            let choice = TrackPopupMenu(
+                menu,
+                TPM_RETURNCMD | TPM_NONOTIFY,
+                point.x,
+                point.y,
+                0,
+                self.hwnd,
+                null(),
+            );
+            DestroyMenu(menu);
+            if choice > 0 {
+                if let Some((_, op)) = items.get(choice as usize - 1) {
+                    let _ = self.bridge.actions.send(Action::Moderate(id, session, *op));
+                }
+            }
+            return true;
+        }
         if (RAIL..s.side()).contains(&x) && (HEADER..h - 129).contains(&y) {
             let rows = s.rows();
             let max = (TOP + rows.len() as i32 * ROW - h + 135).max(0);
@@ -625,7 +711,7 @@ impl Ui {
                         self.status("Ses kanalına katılma yetkin yok.");
                         return true;
                     }
-                    if !s.own().is_some_and(|m| m.voice_channel == id) {
+                    if !s.chat_own().is_some_and(|m| m.voice_channel == id) {
                         let _ = self.bridge.actions.send(Action::VoiceChannel(id));
                     }
                 }

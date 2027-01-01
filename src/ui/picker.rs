@@ -739,7 +739,7 @@ impl Ui {
                     let can_share = state.me.is_some()
                         && !state.switching
                         && !state.watching
-                        && !state.members.iter().any(|m| m.sharing);
+                        && !state.media().iter().any(|m| m.sharing);
                     drop(state);
                     if can_share && self.bridge.actions.send(action).is_err() {
                         self.status("Bağlantı kesildi.");
@@ -828,7 +828,7 @@ impl Ui {
         let action = match code {
             VK_ESCAPE => Cancel,
             VK_RETURN => Start,
-            VK_F5 => Refresh,
+            v if v as u32 == crate::settings::get().refresh_key => Refresh,
             VK_TAB => {
                 if p.desktop {
                     Windows

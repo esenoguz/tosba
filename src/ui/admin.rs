@@ -44,6 +44,7 @@ enum Hit {
     Overview,
     Members,
     Add,
+    Permission(usize, usize),
     Rename,
     Prev,
     Next,
@@ -139,6 +140,15 @@ impl Layout {
             Hit::Overview => rect(l + 14, y + 88, 158, 37),
             Hit::Members => rect(l + 14, y + 130, 158, 37),
             Hit::Add => rect(l + 14, y + 184, 158, 37),
+            Hit::Permission(row, col) => {
+                let cw = (b - 146) / 3;
+                rect(
+                    x + 146 + cw * col as i32,
+                    y + 242 + row as i32 * 42,
+                    cw - 6,
+                    34,
+                )
+            }
             Hit::Rename => rect(x + b - 126, y + 113, 126, 44),
             Hit::Prev => rect(x + b - 74, y + 62, 34, 32),
             Hit::Next => rect(x + b - 34, y + 62, 34, 32),
@@ -175,6 +185,16 @@ impl Panel {
             return Hit::Add;
         }
         if !self.listing(s) {
+            if s.role == Role::Owner {
+                for row in 0..3 {
+                    for col in 0..3 {
+                        let k = Hit::Permission(row, col);
+                        if check(k) {
+                            return k;
+                        }
+                    }
+                }
+            }
             if s.role == Role::Owner && check(Hit::Rename) {
                 return Hit::Rename;
             }
@@ -297,32 +317,85 @@ impl Panel {
             } else {
                 label(f.heading, TEXT, server_name(s), rect(x, y + 108, b, 44));
             }
-            panel(dc, rect(x, y + 184, b, 133), PANEL, 9);
-            label(f.strong, color, own, rect(x + 16, y + 194, b - 32, 28));
-            draw(
-                dc,
-                f.body,
-                TEXT,
-                description,
-                rect(x + 16, y + 230, b - 32, 77),
-                WRAP,
-            );
-            label(
-                f.small,
-                MUTED,
-                if s.active == 1 {
-                    "GENEL SUNUCU"
-                } else {
-                    "ÖZEL SUNUCU"
-                },
-                rect(x, y + 346, b, 23),
-            );
-            let detail = if manages(s) {
-                format!("{} üye   •   {} çevrimiçi", s.admin.len(), s.members.len())
+            if s.role == Role::Owner {
+                label(
+                    f.small,
+                    MUTED,
+                    "SES KANALI YETKİLERİ",
+                    rect(x, y + 174, b, 27),
+                );
+                for (col, title) in ["Sustur", "Çıkar", "Taşı"].iter().enumerate() {
+                    let mut r = l.control(Hit::Permission(0, col));
+                    r.top -= 37;
+                    r.bottom -= 37;
+                    center(f.strong, TEXT, title, r);
+                }
+                let rights = s.chat_own().map(|m| m.voice_rights).unwrap_or_default();
+                for (row, role) in ROLES.iter().copied().enumerate() {
+                    let (name, color, _) = role_info(role);
+                    label(
+                        f.strong,
+                        color,
+                        name,
+                        rect(x, y + 242 + 42 * row as i32, 144, 34),
+                    );
+                    for col in 0..3 {
+                        let on = rights.mask(role) & (1 << col) != 0;
+                        let k = Hit::Permission(row, col);
+                        let r = l.control(k);
+                        panel(
+                            dc,
+                            r,
+                            match (on, self.hover == k) {
+                                (true, true) => rgb(0x268957),
+                                (true, false) => rgb(0x216348),
+                                (false, true) => LINE,
+                                _ => FIELD,
+                            },
+                            7,
+                        );
+                        center(
+                            f.strong,
+                            if on { TEXT } else { MUTED },
+                            if on { "Açık" } else { "Kapalı" },
+                            r,
+                        );
+                    }
+                }
+                label(
+                    f.small,
+                    MUTED,
+                    "Değişiklikler bu roldeki herkese anında uygulanır.",
+                    rect(x, y + 376, b, 27),
+                );
             } else {
-                format!("{} çevrimiçi", s.members.len())
-            };
-            label(f.strong, TEXT, &detail, rect(x, y + 369, b, 26));
+                panel(dc, rect(x, y + 184, b, 133), PANEL, 9);
+                label(f.strong, color, own, rect(x + 16, y + 194, b - 32, 28));
+                draw(
+                    dc,
+                    f.body,
+                    TEXT,
+                    description,
+                    rect(x + 16, y + 230, b - 32, 77),
+                    WRAP,
+                );
+                label(
+                    f.small,
+                    MUTED,
+                    if s.active == 1 {
+                        "GENEL SUNUCU"
+                    } else {
+                        "ÖZEL SUNUCU"
+                    },
+                    rect(x, y + 346, b, 23),
+                );
+                let detail = if manages(s) {
+                    format!("{} üye   •   {} çevrimiçi", s.admin.len(), s.members.len())
+                } else {
+                    format!("{} çevrimiçi", s.members.len())
+                };
+                label(f.strong, TEXT, &detail, rect(x, y + 369, b, 26));
+            }
         } else if let Some(d) = self.draft {
             if let Some(user) = d.user(s) {
                 avatar(dc, f, user, x, y + 59, 32);
@@ -595,6 +668,18 @@ impl Ui {
                     self.set_dialog(Some(AddMember));
                     return;
                 }
+                Hit::Permission(row, col) => {
+                    if let Some(m) = s.chat_own() {
+                        let role = ROLES[row];
+                        let bit = 1 << col;
+                        let _ = self.bridge.actions.send(Action::SetVoiceRight(
+                            s.active,
+                            role,
+                            bit,
+                            m.voice_rights.mask(role) & bit == 0,
+                        ));
+                    }
+                }
                 Hit::Apply | Hit::Rename => {
                     drop(s);
                     self.confirm_admin(p);
@@ -689,6 +774,17 @@ impl Ui {
                 )?;
                 Ok(())
             };
+            let overview = Panel::default();
+            for row in 0..3 {
+                for col in 0..3 {
+                    let k = Hit::Permission(row, col);
+                    ensure!(
+                        target(overview, &state, l.control(k)) == k,
+                        "permission target"
+                    );
+                }
+            }
+            draw_page(overview, "permissions")?;
             draw_page(p, "members")?;
             p.draft = Draft::new(&state, 1);
             draw_page(p, "role")?;

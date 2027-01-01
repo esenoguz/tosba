@@ -24,6 +24,7 @@ use tokio_rustls::{
 };
 use tokio_tungstenite::{WebSocketStream, client_async, tungstenite::Message};
 
+mod control;
 mod files;
 use files::Transfer;
 
@@ -234,7 +235,15 @@ enum TextChange {
     Metadata,
 }
 
+struct Browsing {
+    space: i64,
+    role: Role,
+    channel: String,
+    chat: Vec<Member>,
+}
 struct Room {
+    browsing: Option<Browsing>,
+    remote: Option<control::Session>,
     active: i64,
     role: Role,
     transfer: Option<Transfer>,
@@ -243,6 +252,7 @@ struct Room {
     text_pending: std::collections::VecDeque<TextChange>,
     in_dm: bool,
     voice_pending: std::collections::VecDeque<i64>,
+    deafened: bool,
     requested_muted: bool,
     server_only: bool,
     metrics: Metrics,
@@ -268,14 +278,17 @@ struct Room {
 impl Room {
     fn new(id: u8, turn: (String, String), ui: mpsc::Sender<Event>, server_only: bool) -> Self {
         Self {
+            remote: None,
             active: 1,
             role: Role::Member,
             transfer: None,
+            browsing: None,
             switching: false,
             text_channel: 0,
             text_pending: Default::default(),
             in_dm: false,
             voice_pending: Default::default(),
+            deafened: false,
             requested_muted: false,
             server_only,
             metrics: Metrics::new(),
@@ -332,34 +345,83 @@ impl Room {
         self.pending.push(json(&request));
     }
     fn members(&self) {
-        let in_voice = self.users.iter().any(|u| u.id == self.id && u.voice);
-        self.emit(Event::Members(
-            self.users
-                .iter()
-                .map(|u| Member {
-                    path: (in_voice && u.voice && u.id != self.id).then(|| {
-                        self.peers
-                            .get(&u.id)
-                            .and_then(|p| p.path)
-                            .unwrap_or(VoicePath::Server)
-                    }),
-                    name: u.name.clone(),
-                    skin: u.skin,
-                    presence: u.presence,
-                    voice_since: u.voice_since,
-                    voice: u.voice,
-                    voice_channel: u.voice_channel,
-                    muted: u.muted,
-                    sharing: u.sharing,
-                    speaking: in_voice && u.voice && !u.muted && self.speakers.contains_key(&u.id),
-                })
-                .collect(),
-        ));
+        let media = self.member_list(&self.users);
+        if let Some(b) = &self.browsing {
+            self.emit(Event::Browsing {
+                space: b.space,
+                channel: b.channel.clone(),
+                chat: b.chat.clone(),
+                media,
+            })
+        } else {
+            self.emit(Event::Members(media))
+        }
+    }
+    fn media_role(&self) -> Role {
+        self.browsing.as_ref().map_or(self.role, |b| b.role)
+    }
+    fn member_list(&self, users: &[User]) -> Vec<Member> {
+        let in_voice = users.iter().any(|u| u.id == self.id && u.voice);
+        users
+            .iter()
+            .map(|u| Member {
+                path: (in_voice && u.voice && u.id != self.id).then(|| {
+                    self.peers
+                        .get(&u.id)
+                        .and_then(|p| p.path)
+                        .unwrap_or(VoicePath::Server)
+                }),
+                name: u.name.clone(),
+                skin: u.skin,
+                presence: u.presence,
+                seat: (u.id, u.session),
+                server_muted: u.server_muted,
+                deafened: u.id == self.id && self.deafened,
+                protected: u.protected,
+                voice_rights: u.voice_rights,
+                watcher: (u.voice
+                    && u.watching
+                    && u.assistance == Some(true)
+                    && self.monitor.is_some()
+                    && self.capture.is_some())
+                .then_some((u.id, u.session)),
+                voice_since: u.voice_since,
+                voice: u.voice,
+                voice_channel: u.voice_channel,
+                muted: u.muted || (u.id == self.id && self.deafened),
+                sharing: u.sharing,
+                speaking: in_voice && u.voice && !u.muted && self.speakers.contains_key(&u.id),
+            })
+            .collect()
     }
     fn apply(&mut self, users: Vec<User>) {
         let Some(me) = users.iter().find(|u| u.id == self.id) else {
             return;
         };
+        if let Some(mic) = &self.mic {
+            mic.muted.store(
+                self.requested_muted || self.deafened || me.server_muted,
+                Ordering::Release,
+            );
+        }
+        if self.voice_pending.is_empty()
+            && self
+                .users
+                .iter()
+                .any(|u| u.id == self.id && u.voice && u.voice_channel != me.voice_channel)
+        {
+            let mic = self.mic.take();
+            if let Some(m) = &mic {
+                for _ in m.outgoing.try_iter() {}
+            }
+            self.stop_media();
+            if me.voice {
+                self.mic = mic;
+            }
+        }
+        if me.assistance == Some(false) && (me.sharing || me.watching) {
+            self.command(Request::AssistanceReady);
+        }
         if self.users.iter().any(|old| {
             old.id == self.id
                 && (old.session != me.session || old.voice_channel != me.voice_channel)
@@ -374,6 +436,9 @@ impl Room {
         if !self.voice_pending.is_empty() {
             self.users = users;
             return;
+        }
+        if !me.sharing && self.wants_share && self.media_role() == Role::ReadOnly {
+            self.stop_media();
         }
         let watching = me.watching;
         let publishing = me.sharing && users.iter().any(|u| u.watching);
@@ -393,9 +458,10 @@ impl Room {
         // Seats are recycled. Never carry activity across mute/unmute,
         // leaving voice or a different session reusing the same seat.
         self.speakers.retain(|id, _| still_active(id));
+        let media_role = self.media_role();
         let wanted = |u: &User| {
             !self.server_only
-                && self.role != Role::ReadOnly
+                && media_role != Role::ReadOnly
                 && u.id != self.id
                 && ((me.voice && u.voice)
                     || (me.sharing && u.watching)
@@ -441,10 +507,12 @@ impl Room {
             self.picture = Picture::default();
         }
         self.emit(Event::Watching(watching));
+        self.control_tick();
         self.members();
     }
 
     fn stop_media(&mut self) {
+        self.end_control();
         self.mic = None;
         self.peers.clear();
         self.metrics.voices.clear();
@@ -463,16 +531,15 @@ impl Room {
     }
 
     fn change_space(&mut self, cmd: Request) {
-        self.stop_media();
-        self.voice_pending.clear();
+        // Chat navigation must not revoke the independent media session.
         self.text_pending.clear();
-        self.command(Request::Voice(false));
         self.switching = true;
         self.command(cmd);
     }
 
     fn change_voice(&mut self, target: i64, command: Request) {
         if target >= 0
+            && self.browsing.is_none()
             && self.mic.is_some()
             && self.voice_pending.is_empty()
             && self
@@ -499,7 +566,11 @@ impl Room {
             .iter()
             .find(|m| m.id == self.id)
             .ok_or_else(|| anyhow!("Ses üyeliği doğrulanamadı."))?;
-        if active != target || me.voice_channel != target || me.voice != (target >= 0) {
+        if self.browsing.is_some()
+            || active != target
+            || me.voice_channel != target
+            || me.voice != (target >= 0)
+        {
             // Never re-open the microphone in an old or rejected channel.
             if active >= 0 {
                 self.change_voice(-1, Request::Voice(false));
@@ -511,7 +582,10 @@ impl Room {
         if active >= 0 {
             match live::start() {
                 Ok(mic) => {
-                    mic.muted.store(self.requested_muted, Ordering::Release);
+                    mic.muted.store(
+                        self.requested_muted || self.deafened || me.server_muted,
+                        Ordering::Release,
+                    );
                     self.mic = Some(mic);
                 }
                 Err(e) => {
@@ -525,36 +599,49 @@ impl Room {
         Ok(())
     }
     fn action(&mut self, action: Action) -> Result<()> {
+        if let Action::OfferControl(id, session, permit) = action {
+            return self.offer_control(id, session, permit);
+        }
+        if matches!(
+            action,
+            Action::Share(_) | Action::Watch(_) | Action::ShareMonitor(_) | Action::ShareWindow(_)
+        ) {
+            self.end_control()
+        }
         if self.switching {
             return Ok(());
         }
-        if self.role == Role::ReadOnly
+        if (self.role == Role::ReadOnly
             && matches!(
                 &action,
                 Action::Send(_)
                     | Action::Upload { peer: None, .. }
                     | Action::Voice(true)
                     | Action::VoiceChannel(_)
-                    | Action::Share(true)
-                    | Action::ShareWindow(_)
-                    | Action::ShareMonitor(_)
-            )
+            ))
+            || (self.media_role() == Role::ReadOnly
+                && matches!(
+                    &action,
+                    Action::Share(true) | Action::ShareWindow(_) | Action::ShareMonitor(_)
+                ))
         {
             return Err(anyhow!("Bu sunucuda yalnızca okuma iznin var."));
         }
         match action {
             Action::CreateSpace(name) => {
-                self.change_space(Request::CreateSpace(name));
+                self.change_space(Request::CreateAndBrowse(name));
                 return Ok(());
             }
             Action::SwitchSpace(id) => {
-                self.change_space(Request::SwitchSpace(id));
+                self.change_space(Request::Browse(id));
                 return Ok(());
             }
             _ => {}
         }
         let cmd = match action {
             Action::SetPresence(value) => Request::SetPresence(value),
+            Action::Moderate(i, t, op) => Request::Moderate(i, t, op),
+            Action::SetVoiceRight(space, role, b, on) => Request::SetVoiceRight(space, role, b, on),
             Action::Admin => Request::Admin,
             Action::RenameSpace(name) => Request::RenameSpace(name),
             Action::SetRole { name, role } => Request::SetRole { name, role },
@@ -637,10 +724,16 @@ impl Room {
                 self.change_voice(if on { 0 } else { -1 }, Request::Voice(on));
                 return Ok(());
             }
-            Action::Mute(b) => {
-                self.requested_muted = b;
+            Action::Mute(_) | Action::Deafen(_) => {
+                match action {
+                    Action::Mute(b) => self.requested_muted = b,
+                    Action::Deafen(b) => self.deafened = b,
+                    _ => unreachable!(),
+                }
+                let b = self.requested_muted || self.deafened;
+                let blocked = self.users.iter().any(|u| u.id == self.id && u.server_muted);
                 if let Some(mic) = &self.mic {
-                    mic.muted.store(b, Ordering::Release);
+                    mic.muted.store(b || blocked, Ordering::Release);
                 }
                 if b && self.speakers.remove(&self.id).is_some() {
                     self.members();
@@ -703,7 +796,7 @@ impl Room {
             return;
         };
         self.metrics.received += data.len() as u64;
-        if kind == VOICE && user.voice && !user.muted {
+        if kind == VOICE && !self.deafened && user.voice && !user.muted {
             if let Some(mic) = &self.mic {
                 self.metrics
                     .voices
@@ -835,22 +928,42 @@ impl Room {
                     self.emit(Event::DmHistory { peer, items })
                 }
                 Reply::Notice(text) => self.emit(Event::Status(text)),
-                _ if self.switching => {}
+                Reply::Users(users) => {
+                    self.browsing = None;
+                    self.apply(users)
+                }
+                Reply::Browsing {
+                    media_space,
+                    media_role,
+                    channel,
+                    media,
+                    chat,
+                } => {
+                    self.browsing = Some(Browsing {
+                        space: media_space,
+                        role: media_role,
+                        channel,
+                        chat: self.member_list(&chat),
+                    });
+                    self.apply(media);
+                }
+                ref r
+                    if self.switching
+                        && !matches!(
+                            r,
+                            Reply::VoiceReady(_)
+                                | Reply::Control(..)
+                                | Reply::Signal(..)
+                                | Reply::Expression { .. }
+                                | Reply::Whisper { .. }
+                        ) => {}
                 Reply::Admin { space, members } if space == self.active => {
                     self.emit(Event::Admin { space, members })
                 }
                 Reply::Role { space, role } if space == self.active => {
                     self.role = role;
-                    if role == Role::ReadOnly {
+                    if role == Role::ReadOnly && self.browsing.is_none() {
                         self.voice_pending.clear();
-                        if self.mic.is_some()
-                            || self.capture.is_some()
-                            || self.wants_share
-                            || self.viewer.is_some()
-                            || !self.peers.is_empty()
-                        {
-                            self.stop_media();
-                        }
                     }
                     self.emit(Event::Role { space, role });
                 }
@@ -875,7 +988,7 @@ impl Room {
                     self.emit(Event::Expression { name, at, level })
                 }
                 Reply::Photos(p) => self.emit(Event::Photos(p)),
-                Reply::Users(users) => self.apply(users),
+
                 Reply::Past(post)
                     if !self.in_dm
                         && !self
@@ -894,6 +1007,7 @@ impl Room {
                 {
                     self.emit(Event::Message(post))
                 }
+                Reply::Control(id, s, nonce, event) => self.control_message(id, s, nonce, event),
                 Reply::Signal(id, s, value) => {
                     if let Some(route) = self.peers.get(&id).filter(|r| r.session == s) {
                         let _ = route.peer.signals.try_send(value);
@@ -902,7 +1016,7 @@ impl Room {
 
                 _ => {}
             },
-            Message::Binary(bytes) if !self.switching => {
+            Message::Binary(bytes) => {
                 if let Some((_, id, _, _)) = unpack(&bytes) {
                     if id < 10 {
                         self.receive(id as u8, &bytes, false);
@@ -917,6 +1031,7 @@ impl Room {
     }
 
     fn tick(&mut self) {
+        self.control_tick();
         let mut changed = false;
         let mut received = Vec::new();
         for (&id, route) in &mut self.peers {
@@ -1079,6 +1194,7 @@ struct App {
     commands: mpsc::Receiver<Action>,
     ui: mpsc::Sender<Event>,
     muted: bool,
+    deafened: bool,
 }
 
 enum SessionExit {
@@ -1117,7 +1233,8 @@ impl App {
         // Restore the space only. Rejoining voice requires a fresh explicit action.
         let mut restore = (self.active > 1).then_some(self.active);
         room.requested_muted = self.muted;
-        if self.muted {
+        room.deafened = self.deafened;
+        if self.muted || self.deafened {
             room.command(Request::Mute(true));
         }
         let mut tick = tokio::time::interval(Duration::from_millis(10));
@@ -1168,7 +1285,7 @@ impl App {
                                        return Ok(SessionExit::Reconnect(next));
                                    }
                                    if restore.is_some(){continue;}
-                                   if let Action::Mute(value)=action {self.muted=value;}
+                                   if let Action::Mute(value)=action {self.muted=value;} if let Action::Deafen(value)=action{self.deafened=value;}
                                    if let Err(e)=room.action(action){room.emit(Event::Status(e.to_string()));}
                                }
                                room.tick();
@@ -1243,6 +1360,7 @@ impl App {
                     match command {
                         Action::Quit => return,
                         Action::Mute(muted) => self.muted = muted,
+                        Action::Deafen(b) => self.deafened = b,
                         Action::Reconnect(next) => {
                             credentials.request_rename(&next);
                             restored = false;
@@ -1269,6 +1387,7 @@ pub fn run() -> Result<()> {
                 commands,
                 ui,
                 muted: false,
+                deafened: false,
             }
             .serve(),
         )
@@ -1286,6 +1405,10 @@ mod tests {
             session: 1,
             name: format!("test{id}"),
             skin: Some(id),
+            assistance: Some(false),
+            server_muted: false,
+            protected: false,
+            voice_rights: VoiceRights::default(),
             presence: Default::default(),
             voice_since: 60000,
             voice: true,
@@ -1296,6 +1419,39 @@ mod tests {
         }
     }
 
+    #[test]
+    fn only_the_invited_watcher_can_activate_control_and_leaving_revokes_it() -> Result<()> {
+        let mut room = Room::new(0, Default::default(), mpsc::channel().0, true);
+        room.users = (0..3).map(voice_user).collect();
+        for u in &mut room.users {
+            u.assistance = Some(true);
+            u.watching = u.id != 0;
+        }
+        room.users[0].sharing = true;
+        room.capture = Some(screen::mock_capture());
+        let denied = crate::control::Permit::default();
+        assert!(room.offer_control(1, 1, denied.clone()).is_err() && denied.stopped());
+        room.monitor = Some(screen::monitors().into_iter().next().unwrap());
+        let permit = crate::control::Permit::default();
+        room.offer_control(1, 1, permit.clone())?;
+        let Request::Control(1, 1, nonce, Control::Offer) =
+            serde_json::from_str(room.pending[0].to_text()?)?
+        else {
+            unreachable!()
+        };
+        room.control_message(2, 1, nonce, Control::Accept);
+        room.control_message(1, 2, nonce, Control::Accept);
+        room.control_message(1, 1, nonce ^ 1, Control::Accept);
+        assert!(!permit.active());
+        room.control_message(1, 1, nonce, Control::Accept);
+        assert!(permit.active());
+        room.users[1].watching = false;
+        room.control_tick();
+        assert!(permit.stopped() && room.remote.is_none());
+        room.control_message(1, 1, nonce, Control::Accept);
+        assert!(!permit.active());
+        Ok(())
+    }
     fn roster(events: &mpsc::Receiver<Event>) -> Vec<Member> {
         events
             .try_iter()
@@ -1409,6 +1565,74 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn browsing_and_dm_preserve_call_until_explicit_join() -> Result<()> {
+        let mut room = Room::new(0, Default::default(), mpsc::channel().0, true);
+        room.active = 1;
+        let mut media = vec![voice_user(0), voice_user(1)];
+        media[0].sharing = true;
+        media[0].assistance = Some(true);
+        media[1].watching = true;
+        room.wants_share = true;
+        room.capture = Some(screen::mock_capture());
+        room.apply(media.clone());
+        room.note_voice(1, SPEAKING | 1);
+        room.action(Action::SwitchSpace(2))?;
+        assert_eq!(room.pending.len(), 1);
+        assert!(matches!(
+            serde_json::from_str::<Request>(room.pending[0].to_text()?)?,
+            Request::Browse(2)
+        ));
+        room.reply(json(&Reply::Spaces {
+            active: 2,
+            items: vec![],
+        }))?;
+        room.reply(json(&Reply::Role {
+            space: 2,
+            role: Role::ReadOnly,
+        }))?;
+        let mut chat = vec![voice_user(0)];
+        chat[0].voice = false;
+        chat[0].voice_channel = -1;
+        room.reply(json(&Reply::Browsing {
+            media_space: 1,
+            media_role: Role::Member,
+            channel: "genel".into(),
+            media,
+            chat,
+        }))?;
+        room.action(Action::Inbox)?;
+        room.action(Action::OpenDm("test1".into()))?;
+        assert!(room.capture.is_some() && room.wants_share && room.speakers.contains_key(&1));
+        assert!(room.action(Action::VoiceChannel(0)).is_err());
+        room.role = Role::Member;
+        room.action(Action::VoiceChannel(0))?;
+        assert!(room.capture.is_none() && !room.wants_share && !room.voice_pending.is_empty());
+        Ok(())
+    }
+    #[test]
+    fn deafen_restores_personal_mute_and_external_move_drops_sharing() -> Result<()> {
+        let mut room = Room::new(0, Default::default(), mpsc::channel().0, true);
+        room.apply(vec![voice_user(0)]);
+        for original in [true, false] {
+            room.action(Action::Mute(original))?;
+            for on in [true, false] {
+                room.action(Action::Deafen(on))?;
+                assert_eq!(room.requested_muted, original);
+                assert!(
+                    matches!(serde_json::from_str::<Request>(room.pending.last().unwrap().to_text()?)?,Request::Mute(v) if v==(on||original))
+                );
+            }
+        }
+        room.capture = Some(screen::mock_capture());
+        room.wants_share = true;
+        let mut moved = voice_user(0);
+        moved.voice_channel = 12;
+        moved.session += 1;
+        room.apply(vec![moved]);
+        assert!(!room.wants_share && room.capture.is_none());
+        Ok(())
+    }
     #[test]
     fn remote_voice_expires_and_is_not_inherited_by_a_new_session() {
         let (ui, events) = mpsc::channel();

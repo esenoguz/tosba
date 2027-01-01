@@ -3,6 +3,7 @@
 #![allow(unsafe_op_in_unsafe_fn)]
 
 mod crew;
+mod handoff;
 mod image_edit;
 pub(crate) mod instance;
 mod overlay;
@@ -61,6 +62,7 @@ const EYE: i32 = 114;
 const EYE2: i32 = 115;
 const CLIP: i32 = 116;
 const READER: i32 = 117;
+const DEAFEN: i32 = 118;
 const MODAL_INSET: i32 = 26;
 const CAPTION_WIDTH: i32 = 38;
 const WINDOW_TOOLS: i32 = 8 + 3 * CAPTION_WIDTH + 10;
@@ -275,6 +277,7 @@ struct State {
     waiting: bool,
     register: bool,
     welcome: Option<welcome::Welcome>,
+    call: Option<(i64, String, Vec<Member>)>,
     members: Vec<Member>,
     messages: VecDeque<Message>,
     layout_key: (i32, i32),
@@ -296,14 +299,22 @@ impl State {
                 self.role != Role::ReadOnly
             }
     }
-    fn own(&self) -> Option<&Member> {
+    fn media(&self) -> &[Member] {
+        self.call.as_ref().map_or(&self.members, |c| &c.2)
+    }
+    fn chat_own(&self) -> Option<&Member> {
         self.members
+            .iter()
+            .find(|m| Some(&m.name) == self.me.as_ref())
+    }
+    fn own(&self) -> Option<&Member> {
+        self.media()
             .iter()
             .find(|m| Some(&m.name) == self.me.as_ref())
     }
 
     fn other_screen(&self) -> Option<&Member> {
-        self.members
+        self.media()
             .iter()
             .find(|m| m.sharing && Some(&m.name) != self.me.as_ref())
     }
@@ -319,9 +330,11 @@ impl State {
             SEND => ("Gönder", "\u{e724}", BRAND, TEXT),
             VOICE if own.is_some_and(|m| m.voice) => ("Sesten çık", "\u{e137}", DOCK, RED),
             VOICE => ("Sese katıl", "\u{e7f6}", PANEL, MUTED),
+            DEAFEN if own.is_some_and(|m| m.deafened) => ("Kulaklığı aç", "\u{e7f6}", DANGER, RED),
+            DEAFEN => ("Kulaklığı kapat", "\u{e7f6}", FIELD, TEXT),
             MUTE if own.is_some_and(|m| m.muted) => ("Mik. aç", "\u{e720}", DANGER, RED),
             MUTE => ("Sessize al", "\u{e74f}", FIELD, TEXT),
-            SCREEN if own.is_some_and(|m| m.sharing) => ("Yayını bitir", "\u{e71a}", DANGER, RED),
+            SCREEN if own.is_some_and(|m| m.sharing) => ("Yayın menüsü", "\u{e70d}", DANGER, RED),
             SCREEN if self.watching => ("İzlemeyi bırak", "\u{e711}", FIELD, TEXT),
             SCREEN if self.other_screen().is_some() => ("Yayını izle", "\u{e768}", BRAND, TEXT),
             _ => ("Ekran paylaş", "\u{e7f4}", FIELD, TEXT),
@@ -343,12 +356,14 @@ struct Ui {
     taskbar_created: u32,
     in_tray: Cell<bool>,
     presence_menu: Cell<bool>,
+    handoff: RefCell<Option<handoff::Bar>>,
     editor: RefCell<Option<image_edit::Editor>>,
     hwnd: HWND,
     bridge: Bridge,
     state: RefCell<State>,
     dpi: Cell<i32>,
     fonts: RefCell<Fonts>,
+    voice_keys: Cell<[u32; 3]>,
     hover: Cell<HWND>,
 }
 
@@ -358,7 +373,7 @@ impl Ui {
     }
 
     unsafe fn create_controls(&self) -> Result<()> {
-        for id in NAME..=READER {
+        for id in NAME..=DEAFEN {
             if textbox::FIELDS.contains(&id) {
                 textbox::create(self.hwnd, id)?;
                 continue;
@@ -489,7 +504,8 @@ impl Ui {
             (CHAT, rect(side + 62, height - 53, end - side - 129, 24)),
             (SEND, rect(end - 60, height - 59, 36, 36)),
             (VOICE, rect(side - 48, height - 127, 38, 29)),
-            (MUTE, rect(side - 88, height - 46, 36, 36)),
+            (MUTE, rect(side - 115, height - 46, 34, 36)),
+            (DEAFEN, rect(side - 80, height - 46, 34, 36)),
             (SCREEN, rect(RAIL + 10, height - 96, side - RAIL - 20, 34)),
         ];
         let tab = self.prefs.borrow().as_ref().map(|p| p.tab);
@@ -498,7 +514,7 @@ impl Ui {
         self.position_dialog(width, height, dpi);
         let gear = self.child(GEAR);
         let (gx, gy) = if connected {
-            (side - 46, height - 46)
+            (side - 44, height - 46)
         } else {
             (x + 345, y + 11)
         };
@@ -523,7 +539,8 @@ impl Ui {
                 r = preferences::name_rect(width, height);
             }
             let child = self.child(id);
-            let visible = ((CHAT..=SCREEN).contains(&id) || id == CLIP) == connected
+            let visible = ((CHAT..=SCREEN).contains(&id) || matches!(id, CLIP | DEAFEN))
+                == connected
                 && (!matches!(id, CONFIRM | EYE2) || register)
                 && (id != VOICE || self.state.borrow().own().is_some_and(|m| m.voice));
             if !(self.presence_menu.get() && matches!(id, VOICE | SCREEN))
@@ -549,7 +566,7 @@ impl Ui {
 
     unsafe fn refresh_buttons(&self) {
         let state = self.state.borrow();
-        for id in [JOIN, SWITCH_AUTH, SEND, VOICE, MUTE, SCREEN] {
+        for id in [JOIN, SWITCH_AUTH, SEND, VOICE, MUTE, DEAFEN, SCREEN] {
             let hwnd = self.child(id);
             let label = state.button(id).0;
             if text_of(hwnd) != label {
@@ -559,7 +576,10 @@ impl Ui {
             let enabled = match id {
                 JOIN | SWITCH_AUTH => !state.waiting,
                 SEND => state.writable() && IsWindowEnabled(self.child(CHAT)) != 0,
-                MUTE => state.own().is_some_and(|m| m.voice),
+                MUTE => state
+                    .own()
+                    .is_some_and(|m| m.voice && !m.deafened && !m.server_muted),
+                DEAFEN => state.own().is_some_and(|m| m.voice),
                 _ => true,
             };
             if (IsWindowEnabled(hwnd) != 0) != enabled {
@@ -574,6 +594,38 @@ impl Ui {
         InvalidateRect(self.hwnd, null(), 0);
     }
 
+    unsafe fn sync_voice_keys(&self) {
+        let enabled =
+            self.state.borrow().own().is_some_and(|m| m.voice) && self.prefs.borrow().is_none();
+        let keys = if enabled {
+            let cfg = settings::get();
+            [cfg.mute_key, cfg.deafen_key, cfg.leave_key]
+        } else {
+            [0; 3]
+        };
+        if self.voice_keys.get() == keys {
+            return;
+        }
+        for i in 0..3 {
+            UnregisterHotKey(self.hwnd, 0x2a20 + i);
+        }
+        self.voice_keys.set(keys);
+        for (i, k) in keys.into_iter().enumerate() {
+            if k != 0
+                && RegisterHotKey(
+                    self.hwnd,
+                    0x2a20 + i as i32,
+                    MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT,
+                    k,
+                ) == 0
+            {
+                self.status(&format!(
+                    "Ctrl + Shift + {} başka bir uygulamada kullanılıyor.",
+                    preferences::key_name(k)
+                ));
+            }
+        }
+    }
     unsafe fn submit(&self, id: i32) {
         if self.picker.borrow().is_some()
             || self.space_dialog.get().is_some()
@@ -676,11 +728,14 @@ impl Ui {
                 }
             }
             VOICE => Action::Voice(!self.state.borrow().own().is_some_and(|m| m.voice)),
+            DEAFEN => Action::Deafen(!self.state.borrow().own().is_some_and(|m| m.deafened)),
             MUTE => Action::Mute(!self.state.borrow().own().is_some_and(|m| m.muted)),
             SCREEN => {
                 let state = self.state.borrow();
                 if state.own().is_some_and(|m| m.sharing) {
-                    Action::Share(false)
+                    drop(state);
+                    self.sharing_menu();
+                    return;
                 } else if state.watching || state.other_screen().is_some() {
                     Action::Watch(!state.watching)
                 } else {
@@ -790,7 +845,7 @@ impl Ui {
                 Event::Whisper { from, to, at } => {
                     self.crew
                         .borrow_mut()
-                        .shared_whisper(&state.members, &from, &to, at)
+                        .shared_whisper(state.media(), &from, &to, at)
                 }
                 Event::Direct { peer, post } => {
                     if state.dm && state.peer.as_ref() == Some(&peer) {
@@ -811,16 +866,25 @@ impl Ui {
                         state.dm = false;
                         state.peer = None;
                         state.side_scroll = 0;
-                        state.channels.clear();
                         state.tagged.clear();
                         state.text_id = 0;
                         context = true;
-                        self.crew.borrow_mut().reset();
                         state.messages.clear();
-                        state.members.clear();
+                        if state.call.is_none()
+                            && (state.own().is_some_and(|m| m.voice || m.sharing) || state.watching)
+                        {
+                            let name = state
+                                .own()
+                                .map(|m| state.channel(m.voice_channel, true).to_owned())
+                                .unwrap_or_default();
+                            let old = std::mem::take(&mut state.members);
+                            state.call = Some((state.active, name, old));
+                        } else {
+                            state.members.clear();
+                        }
+                        state.channels.clear();
                         state.scroll = 0;
                         state.max_scroll = 0;
-                        state.watching = false;
                         state.status = String::new();
                         photos::clear();
                         self.overlay.borrow_mut().invalidate();
@@ -868,7 +932,18 @@ impl Ui {
                     self.crew.borrow_mut().expression(name, at, level)
                 }
                 Event::Clock(ms, when) => self.crew.borrow_mut().clock(ms, when),
+                Event::Browsing {
+                    space,
+                    channel,
+                    chat,
+                    media,
+                } => {
+                    state.call = Some((space, channel, media));
+                    state.members = chat;
+                    buttons = true;
+                }
                 Event::Members(list) => {
+                    state.call = None;
                     state.members = list;
                     if state.own().is_some_and(|m| m.skin.is_some()) {
                         state.welcome = None;
@@ -885,7 +960,7 @@ impl Ui {
                     if state.dm {
                         continue;
                     }
-                    if !post.text.is_empty() {
+                    if state.call.is_none() && !post.text.is_empty() {
                         self.crew.borrow_mut().message(
                             &state.members,
                             state.me.as_deref(),
@@ -909,7 +984,7 @@ impl Ui {
             self.presence_menu.set(false);
         }
         if self.picker.borrow().is_some()
-            && (page || changed_space || self.state.borrow().members.iter().any(|m| m.sharing))
+            && (page || changed_space || self.state.borrow().media().iter().any(|m| m.sharing))
         {
             self.dismiss_picker();
         }
@@ -1149,6 +1224,14 @@ impl Ui {
         let end = state.end(width);
         let own = state.own();
         let voice = own.is_some_and(|m| m.voice);
+        let remote = state.call.as_ref().map(|(space, channel, _)| {
+            let name = state
+                .spaces
+                .iter()
+                .find(|s| s.id == *space)
+                .map_or("Sunucu", |s| s.name.as_str());
+            format!("{name} / {channel}")
+        });
         let left = RAIL + 16;
         let dock = height - 129;
         panel(dc, rect(0, 0, RAIL, height), DEEP, 0);
@@ -1176,7 +1259,9 @@ impl Ui {
             dc,
             fonts.strong,
             signal,
-            if voice {
+            if let Some(label) = remote.as_deref() {
+                label
+            } else if voice {
                 state.channel(own.unwrap().voice_channel, true)
             } else {
                 "Ses kanalında değilsin"
@@ -1200,7 +1285,7 @@ impl Ui {
                 fonts.strong,
                 TEXT,
                 me,
-                rect(RAIL + 48, height - 48, side - RAIL - 138, 22),
+                rect(RAIL + 48, height - 48, (side - RAIL - 165).max(0), 22),
                 LINE_TEXT,
             );
             draw(
@@ -1208,11 +1293,11 @@ impl Ui {
                 fonts.small,
                 MUTED,
                 presence.label(),
-                rect(RAIL + 48, height - 27, side - RAIL - 138, 17),
+                rect(RAIL + 48, height - 27, (side - RAIL - 165).max(0), 17),
                 LINE_TEXT,
             );
         }
-        let live = state.members.iter().find(|m| m.sharing);
+        let live = state.media().iter().find(|m| m.sharing);
         self.social_header(dc, fonts, state, width);
         let status = if self.hover.get() == self.child(CLIP) {
             "Dosya gönder · En fazla 20 MB"
@@ -1463,11 +1548,13 @@ impl Ui {
             RestoreDC(dc, saved);
             return;
         }
-        if id == GEAR || id == MUTE {
+        if matches!(id, GEAR | MUTE | DEAFEN) {
             let state = self.state.borrow();
             let hot = self.hover.get() == item.hwndItem || item.itemState & ODS_FOCUS != 0;
             let base = if state.me.is_some() { DOCK } else { PANEL };
-            let muted = id == MUTE && state.own().is_some_and(|m| m.muted);
+            let muted = state
+                .own()
+                .is_some_and(|m| id == MUTE && m.muted || id == DEAFEN && m.deafened);
             panel(dc, r, base, 0);
             if hot {
                 panel(dc, r, LINE, 6);
@@ -1484,6 +1571,8 @@ impl Ui {
                 },
                 if id == GEAR {
                     "\u{e713}"
+                } else if id == DEAFEN {
+                    "\u{e7f6}"
                 } else if muted {
                     "\u{e74f}"
                 } else {
@@ -1492,6 +1581,16 @@ impl Ui {
                 r,
                 LINE_TEXT | DT_CENTER,
             );
+            if id == DEAFEN && muted {
+                draw(
+                    dc,
+                    self.fonts.borrow().heading,
+                    RED,
+                    "╱",
+                    r,
+                    LINE_TEXT | DT_CENTER,
+                );
+            }
             RestoreDC(dc, saved);
             return;
         }
@@ -1540,7 +1639,7 @@ impl Ui {
         let fonts = self.fonts.borrow();
         let base = match id {
             SEND => FIELD,
-            SCREEN | MUTE | VOICE => DOCK,
+            SCREEN | MUTE | DEAFEN | VOICE => DOCK,
             _ => PANEL,
         };
         panel(dc, r, base, 0);
@@ -1805,7 +1904,16 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             } else if event == BN_CLICKED
                 && matches!(
                     id,
-                    JOIN | SWITCH_AUTH | SEND | VOICE | MUTE | SCREEN | GEAR | EYE | EYE2 | CLIP
+                    JOIN | SWITCH_AUTH
+                        | SEND
+                        | VOICE
+                        | MUTE
+                        | DEAFEN
+                        | SCREEN
+                        | GEAR
+                        | EYE
+                        | EYE2
+                        | CLIP
                 )
             {
                 ui.submit(id);
@@ -1813,7 +1921,17 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                 InvalidateRect(hwnd, null(), 0);
             }
         }
+        WM_HOTKEY if (0x2a20..0x2a23).contains(&wp) => {
+            let i = wp - 0x2a20;
+            if ui.voice_keys.get()[i] == (lp >> 16) as u32
+                && ui.state.borrow().own().is_some_and(|m| m.voice)
+            {
+                ui.submit([MUTE, DEAFEN, VOICE][i]);
+            }
+        }
+        WM_HOTKEY if wp == handoff::HOTKEY as usize => ui.stop_handoff(),
         WM_TIMER if wp == 1 => {
+            ui.handoff_tick();
             ui.preference_tick();
             ui.picker_tick();
             let hot = ui.hover.get();
@@ -1825,14 +1943,15 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                 }
             }
             ui.updates();
+            ui.sync_voice_keys();
             let state = ui.state.borrow();
             let cfg = settings::get();
             ui.crew
                 .borrow_mut()
-                .update(hwnd, &state.members, state.me.as_deref(), &cfg);
+                .update(hwnd, state.media(), state.me.as_deref(), &cfg);
             ui.overlay
                 .borrow_mut()
-                .update(&state.members, state.me.as_deref(), &cfg);
+                .update(state.media(), state.me.as_deref(), &cfg);
         }
         WM_MOUSEWHEEL => ui.scroll((wp >> 16) as i16 as i32 * 58 / 120),
         WM_SETCURSOR => {
@@ -1843,6 +1962,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                     | SEND
                     | VOICE
                     | MUTE
+                    | DEAFEN
                     | SCREEN
                     | GEAR
                     | EYE
@@ -1876,6 +1996,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             return DefWindowProcW(hwnd, msg, wp, lp);
         }
         WM_DESTROY => {
+            ui.stop_handoff();
             KillTimer(hwnd, 1);
             let _ = ui.bridge.actions.send(Action::Quit);
             PostQuitMessage(0);
@@ -1890,6 +2011,16 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
 }
 
 unsafe fn dispatch(ui: &Ui, message: &MSG) -> bool {
+    if message.message == WM_LBUTTONDOWN
+        && ui
+            .handoff
+            .borrow()
+            .as_ref()
+            .is_some_and(|b| b.window == message.hwnd)
+    {
+        ui.stop_handoff();
+        return true;
+    }
     if ui.edit_key(message) {
         return true;
     }
@@ -1939,7 +2070,8 @@ unsafe fn dispatch(ui: &Ui, message: &MSG) -> bool {
             }
             PASSWORD | CONFIRM if (message.lParam & (1 << 30)) == 0 => ui.submit(JOIN),
             CHAT => ui.submit(SEND),
-            JOIN | SWITCH_AUTH | SEND | VOICE | MUTE | SCREEN | GEAR | EYE | EYE2 | CLIP
+            JOIN | SWITCH_AUTH | SEND | VOICE | MUTE | DEAFEN | SCREEN | GEAR | EYE | EYE2
+            | CLIP
                 if (message.lParam & (1 << 30)) == 0 =>
             {
                 ui.submit(id)
@@ -2019,12 +2151,14 @@ pub fn run(bridge: Bridge) -> Result<()> {
             session_password: RefCell::default(),
             in_tray: Cell::new(false),
             presence_menu: Cell::new(false),
+            handoff: RefCell::default(),
             editor: RefCell::default(),
             hwnd,
             bridge,
             dpi: Cell::new(dpi),
             fonts: RefCell::new(Fonts::new(dpi)),
             state: RefCell::new(State::default()),
+            voice_keys: Cell::new([0; 3]),
             hover: Cell::new(null_mut()),
         });
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, std::ptr::from_ref(&*ui) as isize);

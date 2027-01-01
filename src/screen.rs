@@ -1,7 +1,9 @@
 //! One independently decodable JPEG per packet. The screen has no audio track.
+use crate::control::ViewerState;
 use std::cell::RefCell;
 use std::ptr::{null, null_mut};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
+mod interaction;
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -221,9 +223,19 @@ pub struct Capture {
 }
 
 pub struct Viewer {
+    pub control: Arc<Mutex<ViewerState>>,
     pub frames: SyncSender<Vec<u8>>,
     pub errors: Receiver<String>,
     _stop: mpsc::Sender<()>,
+}
+
+#[cfg(test)]
+pub fn mock_capture() -> Capture {
+    Capture {
+        frames: mpsc::channel().1,
+        errors: mpsc::channel().1,
+        _stop: mpsc::channel().0,
+    }
 }
 
 pub fn capture() -> Result<Capture> {
@@ -278,17 +290,20 @@ fn start_capture(source: Source) -> Result<Capture> {
 }
 
 pub fn view() -> Result<Viewer> {
+    let control = Arc::new(Mutex::new(ViewerState::default()));
+    let state = control.clone();
     let (frames, rx) = mpsc::sync_channel(1);
     let (report, errors) = mpsc::channel();
     let (stop, stopped) = mpsc::channel();
     thread::Builder::new()
         .name("ses-izleyici".into())
         .spawn(move || {
-            if let Err(error) = consume(rx, stopped) {
+            if let Err(error) = consume(rx, stopped, state) {
                 let _ = report.send(format!("{error:#}"));
             }
         })?;
     Ok(Viewer {
+        control,
         frames,
         errors,
         _stop: stop,
@@ -573,6 +588,7 @@ fn decode(bytes: &[u8]) -> Result<Image> {
 
 thread_local! {
     static IMAGE: RefCell<Option<Image>> = const { RefCell::new(None) };
+    static BANNER:RefCell<String>=const{RefCell::new(String::new())};
 }
 
 unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -588,15 +604,16 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                 let mut rect = RECT::default();
                 GetClientRect(hwnd, &mut rect);
                 FillRect(dc, &rect, GetStockObject(BLACK_BRUSH));
+                let bar = interaction::banner(dc, rect);
                 IMAGE.with_borrow(|frame| {
                     if let Some(image) = frame {
-                        let (width, height) = fit(image.size, (rect.right, rect.bottom));
+                        let (width, height) = fit(image.size, (rect.right, rect.bottom - bar));
                         SetStretchBltMode(dc, HALFTONE);
                         SetBrushOrgEx(dc, 0, 0, null_mut());
                         StretchDIBits(
                             dc,
                             (rect.right - width) / 2,
-                            (rect.bottom - height) / 2,
+                            bar + (rect.bottom - bar - height) / 2,
                             width,
                             height,
                             0,
@@ -618,7 +635,11 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
     }
 }
 
-fn consume(rx: Receiver<Vec<u8>>, stopped: Receiver<()>) -> Result<()> {
+fn consume(
+    rx: Receiver<Vec<u8>>,
+    stopped: Receiver<()>,
+    state: Arc<Mutex<ViewerState>>,
+) -> Result<()> {
     let hwnd = unsafe {
         SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let class = WNDCLASSW {
@@ -650,9 +671,13 @@ fn consume(rx: Receiver<Vec<u8>>, stopped: Receiver<()>) -> Result<()> {
     ensure!(!hwnd.is_null(), "Yayın penceresi açılamadı.");
     while matches!(stopped.try_recv(), Err(TryRecvError::Empty)) {
         unsafe {
+            interaction::refresh(hwnd, &state);
             let mut msg = MSG::default();
             while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
                 ensure!(msg.message != WM_QUIT, "Yayın penceresi kapatıldı.");
+                if msg.hwnd == hwnd && interaction::event(&msg, &state) {
+                    continue;
+                }
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
@@ -662,6 +687,7 @@ fn consume(rx: Receiver<Vec<u8>>, stopped: Receiver<()>) -> Result<()> {
                 // A corrupt packet never replaces the last good image.
                 if let Ok(frame) = decode(&bytes) {
                     IMAGE.set(Some(frame));
+                    state.lock().unwrap().last_frame = Some(Instant::now());
                     unsafe { InvalidateRect(hwnd, null(), 0) };
                 }
             }

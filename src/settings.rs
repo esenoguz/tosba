@@ -32,8 +32,16 @@ pub struct Settings {
     pub crew_chat: bool,
     pub crew_names: bool,
     pub crew_fullscreen: bool,
+    pub mute_key: u32,
+    pub deafen_key: u32,
+    pub leave_key: u32,
+    pub preferences_key: u32,
+    pub accept_key: u32,
+    pub refresh_key: u32,
+    pub revoke_key: u32,
     pub crew_key: u32,
     pub overlay: bool,
+    pub overlay_games_only: bool,
     pub overlay_speakers: bool,
     pub overlay_names: bool,
     pub overlay_corner: u32,
@@ -68,8 +76,16 @@ impl Default for Settings {
             crew_chat: true,
             crew_names: true,
             crew_fullscreen: true,
+            mute_key: 0x4d,
+            deafen_key: 0x44,
+            leave_key: 0x4c,
+            preferences_key: 0xbc,
+            accept_key: 0x75,
+            refresh_key: 0x74,
+            revoke_key: 0x7b,
             crew_key: 0x77, // F8
             overlay: false,
+            overlay_games_only: true,
             overlay_speakers: false,
             overlay_names: true,
             overlay_corner: 0,
@@ -96,6 +112,26 @@ impl Default for Settings {
 
 impl Settings {
     fn normalize(&mut self) {
+        let d = Self::default();
+        if !(0x70..=0x7b).contains(&self.accept_key) {
+            self.accept_key = d.accept_key;
+        }
+        if !(0x70..=0x7b).contains(&self.refresh_key) {
+            self.refresh_key = d.refresh_key;
+        }
+        for (k, default) in [
+            (&mut self.mute_key, d.mute_key),
+            (&mut self.deafen_key, d.deafen_key),
+            (&mut self.leave_key, d.leave_key),
+            (&mut self.preferences_key, d.preferences_key),
+            (&mut self.accept_key, d.accept_key),
+            (&mut self.revoke_key, d.revoke_key),
+        ] {
+            if !(1..=254).contains(k) {
+                *k = default;
+            }
+        }
+
         self.input_volume = self.input_volume.min(200);
         self.output_volume = self.output_volume.min(200);
         self.sensitivity = self.sensitivity.min(100);
@@ -328,6 +364,13 @@ mod tests {
         .unwrap();
         s.normalize();
         assert!(!s.overlay && !s.overlay_speakers && s.overlay_names);
+        assert!(s.overlay_games_only);
+        s.overlay_games_only = false;
+        assert!(
+            !serde_json::from_slice::<Settings>(&serde_json::to_vec(&s).unwrap())
+                .unwrap()
+                .overlay_games_only
+        );
         assert_eq!(
             (
                 s.overlay_opacity,

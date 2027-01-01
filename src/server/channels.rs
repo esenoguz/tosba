@@ -1,16 +1,22 @@
 use super::*;
 
 impl Link {
+    pub(super) fn media_space(&self) -> i64 {
+        self.anchor.map_or(self.space, |a| a.0)
+    }
+    pub(super) fn media_role(&self) -> Role {
+        self.anchor.map_or(self.role, |a| a.1)
+    }
     // Users not in voice may still watch or share in the default screen lobby.
     pub(super) fn lobby(&self) -> i64 {
         self.user.voice_channel.max(0)
     }
     pub(super) fn shares_lobby(&self, other: &Link) -> bool {
-        self.space == other.space && self.lobby() == other.lobby()
+        self.media_space() == other.media_space() && self.lobby() == other.lobby()
     }
     pub(super) fn can_signal(&self, other: &Link) -> bool {
-        self.role != Role::ReadOnly
-            && other.role != Role::ReadOnly
+        self.media_role() != Role::ReadOnly
+            && other.media_role() != Role::ReadOnly
             && self.shares_lobby(other)
             && (self.user.voice && other.user.voice
                 || self.user.sharing && other.user.watching
@@ -98,7 +104,7 @@ impl Room {
         })
     }
 
-    fn channel_valid(&self, space: i64, channel: i64, voice: bool) -> Result<bool> {
+    pub(super) fn channel_valid(&self, space: i64, channel: i64, voice: bool) -> Result<bool> {
         if channel <= 0 {
             return Ok(channel == 0);
         }
@@ -197,6 +203,16 @@ impl Room {
             l.send(self.users(l))?;
             return l.send(Reply::VoiceReady(l.user.voice_channel));
         }
+        let old = self.members[&id].media_space();
+        self.release_anchor(id)?;
+        self.enter_voice(id, channel);
+        if old != space {
+            self.roster(old);
+        }
+        self.members[&id].send(Reply::VoiceReady(channel))
+    }
+    pub(super) fn enter_voice(&mut self, id: u8, channel: i64) {
+        let space = self.members[&id].media_space();
         let l = self.members.get_mut(&id).unwrap();
         if l.user.voice_channel != channel {
             if l.lobby() != channel.max(0) {
@@ -209,7 +225,6 @@ impl Room {
             l.user.session = rand::random();
         }
         self.roster(space);
-        self.members[&id].send(Reply::VoiceReady(channel))
     }
 
     pub(super) fn inbox(&self, id: u8) -> Result<()> {
@@ -270,6 +285,7 @@ mod tests {
             room.members.insert(
                 id,
                 Link {
+                    anchor: None,
                     role: if id == 0 { Role::Owner } else { Role::Member },
                     user: User {
                         id,
@@ -278,6 +294,10 @@ mod tests {
                         skin: None,
                         voice: false,
                         voice_channel: -1,
+                        assistance: Some(false),
+                        server_muted: false,
+                        protected: false,
+                        voice_rights: VoiceRights::default(),
                         presence: Default::default(),
                         voice_since: 0,
                         muted: false,
@@ -355,6 +375,54 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn browsing_and_dm_keep_voice_screen_and_role_isolation() -> Result<()> {
+        let (mut r, mut rx) = fixture()?;
+        r.handle(0, Request::CreateSpace("Private".into()))?;
+        let private = r.members[&0].space;
+        r.handle(0, Request::AddMember("User1".into()))?;
+        r.handle(1, Request::SwitchSpace(private))?;
+        for i in 0..3 {
+            r.handle(i, Request::Voice(true))?;
+        }
+        r.handle(0, Request::Share(true))?;
+        r.handle(1, Request::Watch(true))?;
+        let session = r.members[&1].user.session;
+        r.handle(1, Request::Browse(PUBLIC))?;
+        r.handle(1, Request::Inbox)?;
+        r.handle(1, Request::OpenDm("User2".into()))?;
+        let b = &r.members[&1];
+        assert_eq!(session, b.user.session);
+        assert!(b.can_signal(&r.members[&0]) && !b.can_signal(&r.members[&2]));
+        let Reply::Browsing { media, chat, .. } = r.users(b) else {
+            panic!()
+        };
+        assert!(media[0].sharing && media[1].watching && media[1].voice);
+        assert!(
+            chat.iter()
+                .all(|u| !u.voice && !u.sharing && !u.watching && u.id != 0)
+        );
+        r.forward(0, &media_packet(VOICE));
+        r.forward(0, &media_packet(SCREEN));
+        let a = rx[1].audio.try_recv()?;
+        let v = rx[1].video.try_recv()?;
+        assert!(r.current_media(1, &a) && r.current_media(1, &v));
+        assert!(rx[2].audio.is_empty() && rx[2].video.is_empty());
+        r.handle(0, Request::Moderate(1, session, VoiceAdmin::Mute(true)))?;
+        assert!(r.members[&1].user.server_muted);
+        r.handle(1, Request::Browse(private))?;
+        assert_eq!(session, r.members[&1].user.session);
+        r.handle(1, Request::Browse(PUBLIC))?;
+        r.handle(1, Request::VoiceChannel(0))?;
+        assert_ne!(session, r.members[&1].user.session);
+        assert!(
+            !r.members[&1].user.server_muted && !r.current_media(1, &a) && !r.current_media(1, &v)
+        );
+        Ok(())
+    }
+    fn media_packet(kind: u8) -> Vec<u8> {
+        media(kind, 6, 1, &[1])
+    }
     #[test]
     fn voice_switch_invalidates_queued_media_and_scopes_signals() -> Result<()> {
         let (mut r, mut rx) = fixture()?;

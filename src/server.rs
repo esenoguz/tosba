@@ -47,6 +47,8 @@ mod messages;
 mod permissions;
 
 struct Link {
+    // Only set while browsing another space during an active call or stream.
+    anchor: Option<(i64, Role)>,
     role: Role,
     user: User,
     space: i64,
@@ -72,43 +74,107 @@ impl Room {
         let sharing: Vec<_> = self
             .members
             .values()
-            .filter(|l| l.space == space && l.user.sharing)
+            .filter(|l| l.media_space() == space && l.user.sharing)
             .map(Link::lobby)
             .collect();
-        for link in self.members.values_mut().filter(|l| l.space == space) {
-            if !sharing.contains(&link.lobby()) {
-                link.user.watching = false;
+        let mut released = Vec::new();
+        for (&id, l) in &mut self.members {
+            if l.media_space() == space && l.user.watching && !sharing.contains(&l.lobby()) {
+                l.user.watching = false;
+                if l.anchor.is_some() && !l.user.voice && !l.user.sharing {
+                    released.push(id);
+                }
             }
         }
-        for link in self.members.values().filter(|l| l.space == space) {
-            let _ = link.control.try_send(json(&self.users(link)));
+        for id in released {
+            if self.release_anchor(id).is_ok() {
+                let l = &self.members[&id];
+                let _ = l.send(self.users(l));
+            }
+        }
+        for l in self
+            .members
+            .values()
+            .filter(|l| l.space == space || l.media_space() == space)
+        {
+            let _ = l.send(self.users(l));
         }
     }
-
-    fn users(&self, viewer: &Link) -> Reply {
+    fn release_anchor(&mut self, id: u8) -> Result<()> {
+        let l = &self.members[&id];
+        if l.anchor.is_none() {
+            return Ok(());
+        }
+        let muted = self.muted_in(l.space, &l.user.name.to_lowercase())?;
+        let l = self.members.get_mut(&id).unwrap();
+        l.anchor = None;
+        l.user.server_muted = muted;
+        l.user.session = rand::random();
+        l.user.voice = false;
+        l.user.voice_channel = -1;
+        l.user.voice_since = 0;
+        l.user.sharing = false;
+        l.user.watching = false;
+        Ok(())
+    }
+    fn visible_users(&self, viewer: &Link, space: i64) -> Vec<User> {
+        let rights = self.voice_rights(space).unwrap_or_default();
         let mut users: Vec<_> = self
             .members
             .values()
-            .filter(|l| l.space == viewer.space)
-            .map(|link| {
-                let mut user = link.user.clone();
-                user.voice = viewer.user.voice
-                    && user.voice
-                    && viewer.user.voice_channel == user.voice_channel;
-                if !user.voice {
-                    user.voice_since = 0;
+            .filter(|l| l.space == space || l.media_space() == space)
+            .map(|l| {
+                let mut u = l.user.clone();
+                u.voice_rights = rights;
+                u.protected = matches!(l.media_role(), Role::Owner | Role::Admin)
+                    && (viewer.role != Role::Owner || l.media_role() == Role::Owner);
+                if l.media_space() != space {
+                    u.voice_channel = -1;
+                    u.server_muted = false;
+                    u.muted = false;
+                    u.protected = false;
                 }
-                if viewer.lobby() != link.lobby() {
-                    user.sharing = false;
-                    user.watching = false;
+                u.muted |= u.server_muted;
+                let same = viewer.media_space() == space && viewer.shares_lobby(l);
+                u.voice = same && viewer.user.voice && u.voice;
+                if !u.voice {
+                    u.voice_since = 0;
                 }
-                user
+                if !same {
+                    u.sharing = false;
+                    u.watching = false;
+                }
+                u
             })
             .collect();
         users.sort_by_key(|u| u.id);
-        Reply::Users(users)
+        users
     }
-
+    fn users(&self, viewer: &Link) -> Reply {
+        let chat = self.visible_users(viewer, viewer.space);
+        if let Some((media_space, media_role)) = viewer.anchor {
+            let channel = if viewer.user.voice_channel <= 0 {
+                "genel".into()
+            } else {
+                self.db
+                    .query_row(
+                        "SELECT name FROM channels WHERE space_id=? AND id=?",
+                        (media_space, viewer.user.voice_channel),
+                        |r| r.get(0),
+                    )
+                    .unwrap_or_default()
+            };
+            Reply::Browsing {
+                media_space,
+                media_role,
+                channel,
+                media: self.visible_users(viewer, media_space),
+                chat,
+            }
+        } else {
+            Reply::Users(chat)
+        }
+    }
     fn handle(&mut self, id: u8, req: Request) -> Result<()> {
         // Ephemeral animation events bypass the roster and persistent room state.
         match req {
@@ -130,7 +196,49 @@ impl Room {
         };
         let user = link.user.clone();
         let space = link.space;
+        let media = link.media_space();
         match req {
+            Request::AssistanceReady => {
+                if user.assistance == Some(true) {
+                    return Ok(());
+                }
+                self.members.get_mut(&id).unwrap().user.assistance = Some(true);
+            }
+            Request::Control(dest, session, nonce, event) => {
+                if let Some(other) = self.members.get(&dest) {
+                    let peer = &other.user;
+                    let host = user.sharing && peer.watching;
+                    let viewer = user.watching && peer.sharing;
+                    let valid = match &event {
+                        Control::Offer => host,
+                        Control::Accept => viewer,
+                        Control::Input(batch) => {
+                            viewer && !batch.is_empty() && batch.len() <= CONTROL_BATCH
+                        }
+                        Control::Alive | Control::End => host || viewer,
+                    };
+                    if valid
+                        && nonce != 0
+                        && dest != id
+                        && user.assistance == Some(true)
+                        && peer.assistance == Some(true)
+                        && user.voice
+                        && peer.voice
+                        && user.voice_channel == peer.voice_channel
+                        && peer.session == session
+                        && link.can_signal(other)
+                    {
+                        other.send(Reply::Control(id, user.session, nonce, event))?;
+                    }
+                }
+                return Ok(());
+            }
+            Request::SetVoiceRight(space, role, bit, on) => {
+                return self.set_voice_right(id, space, role, bit, on);
+            }
+            Request::Moderate(target, session, op) => {
+                return self.moderate(id, target, session, op);
+            }
             Request::Admin => return self.admin(id),
             Request::RenameSpace(name) => return self.rename_space(id, &name),
             Request::SetRole { name, role } => return self.set_role(id, &name, role),
@@ -139,7 +247,7 @@ impl Room {
             | Request::Part { .. }
             | Request::Cancel(_)
             | Request::Download { .. } => return self.file(id, req),
-            Request::Share(true) if link.role == Role::ReadOnly => {
+            Request::Share(true) if link.media_role() == Role::ReadOnly => {
                 return link.notice("Bu sunucuda yayın yapamazsın.");
             }
             Request::CheckUpdate => {
@@ -149,7 +257,11 @@ impl Room {
                     }
                 }
             }
-            Request::Spaces | Request::CreateSpace(_) | Request::SwitchSpace(_) => {
+            Request::Browse(_)
+            | Request::CreateAndBrowse(_)
+            | Request::Spaces
+            | Request::CreateSpace(_)
+            | Request::SwitchSpace(_) => {
                 return self.change_space(id, req);
             }
             Request::AddMember(name) => return self.add_member(id, &name),
@@ -233,6 +345,13 @@ impl Room {
                 }
             }
         }
+        if media != space {
+            let u = &self.members[&id].user;
+            if !u.voice && !u.sharing && !u.watching {
+                self.release_anchor(id)?;
+            }
+            self.roster(media);
+        }
         self.roster(space);
         Ok(())
     }
@@ -241,9 +360,10 @@ impl Room {
         let Some(sender) = self.members.get_mut(&id) else {
             return;
         };
-        if sender.role == Role::ReadOnly
+        if sender.media_role() == Role::ReadOnly
             || !sender.crew
             || !sender.user.voice
+            || sender.user.server_muted
             || sender.user.muted
             || !(1..=3).contains(&level)
             || at.saturating_sub(sender.last_expression) < 140
@@ -251,7 +371,7 @@ impl Room {
             return;
         }
         sender.last_expression = at;
-        let space = sender.space;
+        let space = sender.media_space();
         let channel = sender.user.voice_channel;
         let packet = json(&Reply::Expression {
             name: sender.user.name.clone(),
@@ -260,7 +380,7 @@ impl Room {
         });
         for receiver in self.members.values() {
             if receiver.crew
-                && receiver.space == space
+                && receiver.media_space() == space
                 && receiver.user.voice
                 && receiver.user.voice_channel == channel
             {
@@ -276,11 +396,12 @@ impl Room {
         let Some(sender) = self.members.get(&id) else {
             return;
         };
-        if sender.role == Role::ReadOnly {
+        if sender.media_role() == Role::ReadOnly {
             return;
         }
         let source = &sender.user;
-        if (kind == VOICE && (!source.voice || source.muted)) || (kind == SCREEN && !source.sharing)
+        if (kind == VOICE && (!source.voice || source.server_muted || source.muted))
+            || (kind == SCREEN && !source.sharing)
         {
             return;
         }
@@ -316,7 +437,9 @@ impl Room {
             && src.user.session == msg.source
             && dest.user.session == msg.target
             && match data.first().copied() {
-                Some(VOICE) => src.user.voice && !src.user.muted && dest.user.voice,
+                Some(VOICE) => {
+                    src.user.voice && !src.user.server_muted && !src.user.muted && dest.user.voice
+                }
                 Some(SCREEN) => src.user.sharing && dest.user.watching,
                 _ => false,
             }
@@ -377,6 +500,15 @@ impl Room {
     fn change_space(&mut self, id: u8, req: Request) -> Result<()> {
         let link = &self.members[&id];
         let old = link.space;
+        let media = link.media_space();
+        let keep = matches!(&req, Request::Browse(_) | Request::CreateAndBrowse(_))
+            && (link.user.voice || link.user.sharing || link.user.watching);
+        let anchor = (media, link.media_role());
+        let req = match req {
+            Request::Browse(i) => Request::SwitchSpace(i),
+            Request::CreateAndBrowse(n) => Request::CreateSpace(n),
+            r => r,
+        };
         let initial = !link.opted_in;
         let control = link.control.clone();
         let key = link.user.name.to_lowercase();
@@ -409,6 +541,7 @@ impl Room {
         // Fail closed if the client cannot receive this acknowledgement.
         control.try_send(json(&Reply::Spaces { active, items }))?;
         let role = self.role_for(active, &key)?;
+        let muted = self.muted_in(active, &key)?;
         if active != old {
             self.cancel_channel_upload(id)?;
         }
@@ -418,12 +551,19 @@ impl Room {
         if active != old {
             link.space = active;
             link.text_channel = 0;
-            link.user.voice_channel = -1;
-            link.user.session = rand::random();
-            link.user.voice = false;
-            link.user.voice_since = 0;
-            link.user.sharing = false;
-            link.user.watching = false;
+            link.anchor = (keep && media != active).then_some(anchor);
+            if !keep {
+                link.user.voice_channel = -1;
+                link.user.session = rand::random();
+                link.user.voice = false;
+                link.user.voice_since = 0;
+                link.user.server_muted = muted;
+                link.user.sharing = false;
+                link.user.watching = false;
+            }
+            if media != old && media != active && !keep {
+                self.roster(media);
+            }
             self.roster(old);
             self.send_channels(id)?;
             control.try_send(json(&Reply::Role {
@@ -472,7 +612,7 @@ impl Room {
         let mut names: std::collections::HashSet<_> = self
             .members
             .values()
-            .filter(|l| l.space == link.space)
+            .filter(|l| l.space == link.space || l.media_space() == link.media_space())
             .map(|l| l.user.name.clone())
             .collect();
         let mut stmt = self.db.prepare_cached(query)?;
@@ -556,6 +696,7 @@ fn crew_expressions_are_ephemeral_scoped_and_rate_limited() -> Result<()> {
         room.members.insert(
             id,
             Link {
+                anchor: None,
                 role: Role::Member,
                 user: User {
                     id,
@@ -564,6 +705,10 @@ fn crew_expressions_are_ephemeral_scoped_and_rate_limited() -> Result<()> {
                     skin: None,
                     voice: id != 3,
                     voice_channel: if id == 3 { -1 } else { 0 },
+                    assistance: Some(false),
+                    server_muted: false,
+                    protected: false,
+                    voice_rights: VoiceRights::default(),
                     presence: Default::default(),
                     voice_since: 0,
                     muted: false,
@@ -630,6 +775,9 @@ impl Drop for Session {
                 [old.user.name.to_lowercase()],
             );
             room.roster(old.space);
+            if old.media_space() != old.space {
+                room.roster(old.media_space());
+            }
         }
     }
 }
@@ -773,6 +921,10 @@ fn join(
         skin,
         voice: false,
         voice_channel: -1,
+        assistance: Some(false),
+        server_muted: room.muted_in(PUBLIC, &next)?,
+        protected: false,
+        voice_rights: VoiceRights::default(),
         presence: Default::default(),
         voice_since: 0,
         muted: false,
@@ -783,6 +935,7 @@ fn join(
     room.members.insert(
         id,
         Link {
+            anchor: None,
             role,
             user,
             space: PUBLIC,

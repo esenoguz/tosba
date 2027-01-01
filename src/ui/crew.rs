@@ -575,6 +575,12 @@ impl Crew {
                     .iter()
                     .find(|m| Some(m.name.as_str()) == me)
                     .and_then(|m| m.skin),
+                watcher: None,
+                seat: (0, 0),
+                server_muted: false,
+                deafened: false,
+                protected: false,
+                voice_rights: Default::default(),
                 presence: Default::default(),
                 voice_since: 0,
                 name: name.to_owned(),
@@ -712,6 +718,14 @@ impl Crew {
         let pair = secret
             .map(|w| w.pair)
             .or_else(|| conversation::partners(&self.actors, &self.pulses, time));
+        let guest =
+            if count > 1 && start > 0 && self.clock.is_some() && ms < 3200 && secret.is_none() {
+                self.actors
+                    .iter()
+                    .rposition(|a| a.departure.is_none() && a.since == start)
+            } else {
+                None
+            };
         let step =
             ((area.right - area.left).max(600) as f32 * elapsed.as_secs_f32().min(0.3) * 0.48)
                 .max(1.) as i32;
@@ -730,25 +744,29 @@ impl Crew {
                     p.opacity = 255;
                     p.dy = 0;
                 }
-                a.sample(
-                    ms,
-                    i,
-                    if pair.is_some() { 1 } else { count as usize },
-                    center,
-                    lane,
-                    &mut p,
-                );
-                a.converse(
-                    &mut p,
-                    i,
-                    center,
-                    lane,
-                    time,
-                    pair,
-                    self.pulses.get(&a.name),
-                    step,
-                    secret,
-                );
+                if let Some(guest) = guest {
+                    a.greet(&mut p, ms, i, guest, center, lane, step);
+                } else {
+                    a.sample(
+                        ms,
+                        i,
+                        if pair.is_some() { 1 } else { count as usize },
+                        center,
+                        lane,
+                        &mut p,
+                    );
+                    a.converse(
+                        &mut p,
+                        i,
+                        center,
+                        lane,
+                        time,
+                        pair,
+                        self.pulses.get(&a.name),
+                        step,
+                        secret,
+                    );
+                }
             } else if a.x == i32::MIN {
                 continue;
             }
@@ -839,6 +857,12 @@ mod tests {
         (0..10)
             .map(|i| Member {
                 skin: None,
+                watcher: None,
+                seat: (0, 0),
+                server_muted: false,
+                deafened: false,
+                protected: false,
+                voice_rights: Default::default(),
                 presence: Default::default(),
                 voice_since: 0,
                 name: format!("Oyuncu{i}"),
@@ -959,6 +983,24 @@ mod tests {
         c.sync(&m, me, end + EXIT);
         c.sync(&m, me, end + EXIT * 2);
         assert!(c.actors.is_empty());
+    }
+    #[test]
+    fn welcome_converges_at_the_guest_on_either_edge() {
+        let now = Instant::now();
+        for guest in [0, 4, 9] {
+            let mut c = Crew::default();
+            c.sync(&room(), Some("Oyuncu0"), now);
+            for (i, a) in c.actors.iter_mut().enumerate() {
+                let mut p = a.pose(now, false, true, 160);
+                for t in (0..2400).step_by(100) {
+                    a.greet(&mut p, t, i, guest, 80 + 160 * i as i32, 160, 70);
+                }
+                let guest_x = 80 + 160 * guest as i32;
+                assert_eq!(a.x - guest_x, (i as i32 - guest as i32) * 86);
+                assert_eq!(p.fx == Fx::Star, i == guest);
+                assert!(a.returning);
+            }
+        }
     }
     #[test]
     fn game_visibility_is_independent_and_key_repeat_is_ignored() {
@@ -1114,13 +1156,21 @@ fn export_crew_demo() {
             actor.skin = [0, 1, 5, 9][i];
             actors.push(actor);
         }
-        let mut out =
-            std::io::BufWriter::new(std::fs::File::create("target/crew-demo.bgra").unwrap());
+        let greeting = std::env::var_os("TOSBA_GREETING_DEMO").is_some();
+        let mut out = std::io::BufWriter::new(
+            std::fs::File::create(if greeting {
+                "target/greeting.bgra"
+            } else {
+                "target/crew-demo.bgra"
+            })
+            .unwrap(),
+        );
         let mut frame = vec![0u32; 800 * 190];
         for j in 0..80 {
             let t = j * 100;
             let now = begin + Duration::from_millis(t);
             let secret = match t {
+                _ if greeting => None,
                 500..=4299 => Some(conversation::Secret {
                     pair: (0, 3),
                     sender: 0,
@@ -1138,10 +1188,20 @@ fn export_crew_demo() {
             frame[800 * 168..].fill(0xff181923);
             frame[800 * 168..800 * 169].fill(0xff55586f);
             for (i, a) in actors.iter_mut().enumerate() {
+                if greeting && i == 3 && t < 1000 {
+                    continue;
+                }
+                if greeting && i == 3 && t == 1000 {
+                    a.arrival = now;
+                }
                 let mid = i as i32 * 200 + 100;
                 let mut pose = a.pose(now, false, true, 184);
-                a.sample(t + 3600, i, 1, mid, 200, &mut pose);
-                a.converse(&mut pose, i, mid, 200, t, pair, None, 38, secret);
+                if greeting && (1000..4200).contains(&t) {
+                    a.greet(&mut pose, t - 1000, i, 3, mid, 200, 38);
+                } else {
+                    a.sample(t + 3600, i, 1, mid, 200, &mut pose);
+                    a.converse(&mut pose, i, mid, 200, t, pair, None, 38, secret);
+                }
                 surface.paint(a, pose);
                 let pixels = std::slice::from_raw_parts(surface.bits, (W * H) as usize);
                 for (k, &src) in pixels.iter().enumerate() {
