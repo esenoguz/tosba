@@ -16,7 +16,7 @@ Kapsam üç işle sınırlı. Bunları sade, güzel ve hızlı bir arayüzde sun
 
 ### Çalışan ilk sürüm · 27 Aralık 2026
 
-Windows’ta Tosba.exe doğrudan çalışır. Başlat menüsüne eklemek için Tosba-Kur.msi kullanılabilir. Kullanıcı adı ve parola ile kayıt olunur.
+Windows’ta Tosba.exe doğrudan çalışır. Başlat menüsüne eklemek için Tosba-Client-Windows-x64.msi kullanılabilir. Kullanıcı adı ve parola ile kayıt olunur.
 
 - **Görüşme** — “Sese katıl” ile başlar. Mikrofon kapatma, ses odasından ayrılma ve konuşan kişi göstergesi hazır. Canlı görüşmede Sonora orta düzey gürültü azaltma, SES'in çaldığı sese göre yankı giderme ve Opus kullanılır. Oyunun ayrı bir hoparlörden mikrofona sızması ve farklı cihazlardaki yankı gerçek görüşmede sınanacak.
 - **Ekran** — “Ekran paylaş” menüsünden ana ekranı veya açık bir pencereyi seç. Diğer kullanıcı “Yayını izle” ile açar. 0.1.1 sürümü JPEG kullanıyor. Üst sınır 720p, 30 kare/sn. Yaklaşık 3 Mbit/sn görüntü bütçesinde 25 kB boyutlu kareler için hedef 15 kare/sn. Sabit görüntü saniyede bir yenilenir. Bazı oyunlarda pencere yakalama siyah görüntü verebilir. Donanım destekli H.264 geliştirme hedefi.
