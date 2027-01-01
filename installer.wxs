@@ -1,0 +1,24 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="SES" Manufacturer="SES" Version="0.4.1" Scope="perUser"
+           UpgradeCode="5DF0AA89-DA72-4B65-A104-07C68D51B431">
+    <MajorUpgrade DowngradeErrorMessage="Daha yeni bir SES sürümü yüklü." />
+    <MediaTemplate EmbedCab="yes" />
+    <Icon Id="SES.ico" SourceFile="src\ses.ico" />
+    <Property Id="ARPPRODUCTICON" Value="SES.ico" />
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="SesInstall" Name="SES">
+        <Component Id="Client" Guid="6651FEE9-E623-40DC-AFBE-CE7B31608282">
+          <File Id="SesApp" Source="target\release\ses.exe" Name="SES.exe"/>
+          <Shortcut Id="StartShortcut" Directory="ProgramMenuFolder" Name="SES"
+                    Target="[#SesApp]" WorkingDirectory="SesInstall" Icon="SES.ico" />
+          <RemoveFolder Id="RemoveSES" On="uninstall"/>
+          <RegistryValue Root="HKCU" Key="Software\SES" Name="Installed" Type="integer" Value="1" KeyPath="yes"/>
+        </Component>
+      </Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder"/>
+    <Feature Id="SES" Title="SES">
+      <ComponentRef Id="Client"/>
+    </Feature>
+  </Package>
+</Wix>

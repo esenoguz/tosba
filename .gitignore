@@ -1,0 +1,10 @@
+/target/
+/denemeler/
+*.key
+*.pub
+*.pem
+*.wav
+*.ppk
+.env
+/SES.exe
+/SES-Kur.msi
