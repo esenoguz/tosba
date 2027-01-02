@@ -277,16 +277,111 @@ mod tests {
         }
     }
 
+    #[test]
+    fn rpg_trade_reconfirmation_and_persistence() -> Result<()> {
+        use crate::game::Cmd::*;
+        let (mut r, _rx) = fixture()?;
+        for id in 0..2 {
+            for cmd in [Sync, Class(id), Open(0)] {
+                r.handle(id, Request::Game(cmd))?;
+            }
+        }
+        let offer = r.members[&0].hero.as_ref().unwrap().items[2].id;
+        let want = r.members[&1].hero.as_ref().unwrap().items[2].id;
+        r.handle(0, Request::Game(Offer(offer, "User1".into())))?;
+        let old = r.members[&0].deal.as_ref().unwrap().revision;
+        r.handle(0, Request::Game(Confirm(old)))?;
+        r.handle(1, Request::Game(Counter(old, Some(want))))?;
+        let rev = r.members[&0].deal.as_ref().unwrap().revision;
+        assert_ne!(rev, old);
+        r.handle(1, Request::Game(Confirm(rev)))?;
+        r.handle(0, Request::Game(Confirm(old)))?;
+        assert!(r.members[&0].deal.is_some());
+        r.handle(0, Request::Game(Confirm(rev)))?;
+        for (id, key) in [(0, want), (1, offer)] {
+            let l = r.members.get_mut(&id).unwrap();
+            assert!(l.deal.is_none());
+            l.hero = None;
+            r.handle(id, Request::Game(Sync))?;
+            assert_eq!(r.members[&id].hero.as_ref().unwrap().items[2].id, key);
+        }
+        Ok(())
+    }
+    #[test]
+    fn guild_vault_and_wars() -> Result<()> {
+        use crate::game::Cmd::*;
+        let (mut r, mut rx) = fixture()?;
+        for id in 0..2 {
+            for cmd in [Sync, Class(id)] {
+                r.handle(id, Request::Game(cmd))?;
+            }
+        }
+        r.handle(1, Request::Game(Open(0)))?;
+        let key = r.members[&1].hero.as_ref().unwrap().items[2].id;
+        r.handle(1, Request::Game(Deposit(key)))?;
+        r.handle(1, Request::Game(Withdraw(key)))?;
+        assert_eq!(r.members[&1].hero.as_ref().unwrap().items.len(), 2);
+        r.handle(0, Request::Game(Withdraw(key)))?;
+        assert_eq!(r.members[&0].hero.as_ref().unwrap().items.len(), 3);
+        r.handle(0, Request::Game(War))?;
+        r.handle(1, Request::CreateSpace("guild2".into()))?;
+        r.handle(1, Request::Game(War))?;
+        assert!(rx[0].drain().iter().any(|v|matches!(v,Reply::Profile(p) if p.guild.war.contains("Zafer")||p.guild.war.contains("Yenilgi"))));
+        Ok(())
+    }
+    #[test]
+    #[ignore = "Measured in-memory server simulation"]
+    fn rpg_load() -> Result<()> {
+        use crate::game::Cmd;
+        let (mut r, mut rx) = fixture_size(10)?;
+        for id in 0..10 {
+            for cmd in [Cmd::Sync, Cmd::Class(id % 4)] {
+                r.handle(id, Request::Game(cmd))?;
+            }
+            r.handle(id, Request::Voice(true))?;
+        }
+        for a in &mut rx {
+            a.drain();
+        }
+        let start = Instant::now();
+        let mut bytes = 0;
+        for i in 1..=600 {
+            rpg::tick(&mut r)?;
+            if i % 10 == 0 {
+                economy::checkpoint(&r)
+            }
+            for a in &mut rx {
+                while let Ok(m) = a.events.try_recv() {
+                    bytes += m.len();
+                }
+            }
+        }
+        assert!(
+            r.members
+                .values()
+                .all(|l| l.hero.as_ref().unwrap().bosses > 0)
+        );
+        println!(
+            "600 turns, 10 players: {:?}, {} bytes/s/player",
+            start.elapsed(),
+            bytes / 6000
+        );
+        Ok(())
+    }
     fn fixture() -> Result<(Room, Vec<Receiver>)> {
+        fixture_size(3)
+    }
+    fn fixture_size(count: u8) -> Result<(Room, Vec<Receiver>)> {
         let mut db = Connection::open_in_memory()?;
         init_schema(&mut db)?;
         let mut room = Room {
+            engine: Default::default(),
             db,
             members: HashMap::new(),
             auth: Default::default(),
         };
         let mut streams = Vec::new();
-        for id in 0u8..3 {
+        for id in 0u8..count {
             let name = format!("User{id}");
             room.db.execute(
                 "INSERT INTO accounts(name_key,name,password_hash) VALUES (?1,?2,'test')",
@@ -298,6 +393,9 @@ mod tests {
             room.members.insert(
                 id,
                 Link {
+                    hero: None,
+                    deal: None,
+                    game_time: 0,
                     player: Default::default(),
                     anchor: None,
                     role: if id == 0 { Role::Owner } else { Role::Member },

@@ -1,5 +1,7 @@
 //! Voice companions. Only the existing UI heartbeat drives these passive windows.
 use super::*;
+mod battle;
+mod equipment;
 mod conversation;
 mod motion;
 mod stage;
@@ -17,6 +19,7 @@ const SPRITE: i32 = 64;
 
 #[derive(Default)]
 pub(super) struct Crew {
+    arena: battle::Arena,
     muted_warning: u64,
     scene: Option<crate::wire::Scene>,
     actors: Vec<Actor>,
@@ -65,6 +68,7 @@ struct Actor {
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct Paint {
+    rpg: battle::Layer,
     act: stage::Act,
     fx: Fx,
     level: u8,
@@ -118,6 +122,7 @@ impl Actor {
             )
         };
         Paint {
+            rpg: Default::default(),
             act: Default::default(),
             frame: 0,
             fx: Fx::None,
@@ -215,16 +220,19 @@ impl Surface {
         let mid = W / 2;
         let width = p.width.min(W) - 4;
         let base = H - SPRITE + p.dy;
-        let label = (base
+        let label = if p.rpg.in_formation() {base - 2} else { (base
             + if matches!(p.frame, 4 | 7 | 10 | 11 | 13) {
                 7
             } else {
                 -4
             })
-        .max(72);
+        .max(72) };
         GdiFlush();
         std::slice::from_raw_parts_mut(self.bits, (W * H) as usize).fill(CLEAR);
-        if !a.local && (p.names || p.talk) {
+        if let Some(name) = p.rpg.enemy_name() {
+            let r = rect(mid - 82, base - if p.rpg.world_boss(){72}else{60}, 164, 19);
+            draw(dc, self.fonts.small, TEXT, name, r, LINE_TEXT | DT_CENTER);
+        } else if !a.local && (p.names || p.talk) {
             let n = width.min((a.label().chars().count() as i32 * 9 + 24).clamp(52, 144));
             let r = rect(mid - n / 2, label - 20, n, 20);
             panel(
@@ -297,7 +305,11 @@ impl Surface {
         for c in pixels.iter_mut() {
             *c = if *c == CLEAR { 0 } else { *c | 0xff000000 };
         }
-        let frame = art(a.skin, p.frame);
+        if p.rpg.behind(pixels, p.left, base) {
+            return;
+        }
+        if !p.rpg.dress(pixels,p.left,base) {
+        let frame=art(a.skin,p.frame);
         for (i, px) in frame.chunks_exact(4).enumerate() {
             let y = base
                 + if p.act.id == 16 && p.act.role == 0 {
@@ -328,8 +340,57 @@ impl Surface {
                 };
             pixels[(y * W + x) as usize] = u32::from_le_bytes(px.try_into().unwrap());
         }
+        }
+        p.rpg.front(pixels, p.left, base, p.frame);
         motion::effects(pixels, p, base, a.skin);
         stage::props(pixels, p, base);
+    }
+    unsafe fn present(
+        &mut self,
+        a: &mut Actor,
+        p: Paint,
+        old: i32,
+        resized: bool,
+        sharing: bool,
+        bottom: i32,
+    ) {
+        if sharing != a.excluded {
+            if !a.create() {
+                return;
+            }
+            let affinity = if sharing {
+                WDA_EXCLUDEFROMCAPTURE
+            } else {
+                WDA_NONE
+            };
+            if SetWindowDisplayAffinity(a.window, affinity) == 0 {
+                ShowWindow(a.window, SW_HIDE);
+                a.previous = None;
+                return;
+            }
+            a.excluded = sharing;
+            a.previous = None;
+        }
+        if a.previous != Some(p)
+            || old != a.x
+            || resized
+            || a.window.is_null()
+            || IsWindowVisible(a.window) == 0
+        {
+            if a.previous == Some(p) && !a.window.is_null() && IsWindowVisible(a.window) != 0 {
+                SetWindowPos(
+                    a.window,
+                    HWND_TOPMOST,
+                    a.x - W / 2,
+                    bottom - H,
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER,
+                );
+            } else if self.render(a, p, bottom, true) {
+                a.previous = Some(p);
+            }
+        }
     }
     unsafe fn render(&mut self, a: &mut Actor, p: Paint, bottom: i32, show: bool) -> bool {
         if !a.create() {
@@ -380,7 +441,18 @@ impl Drop for Surface {
     }
 }
 
+pub(super) fn mob_tile(id: u8) -> usize {
+    74 + crate::game::MOBS.get(id as usize).map_or(0, |m| m.1 as usize)
+}
 fn art(skin: usize, frame: usize) -> &'static [u8] {
+    if skin >= 10 {
+        static FOES: &[u8; 60 * 16384] = include_bytes!("../iso-beasts.bgra");
+        let (atlas, i): (&[u8], usize) = match skin {
+            74..=133 => (FOES, skin - 74),
+            _ => (ART, 0),
+        };
+        return &atlas[i * 16384..(i + 1) * 16384];
+    }
     if frame >= 15 {
         static VOICES: &[u8; 50 * 64 * 64 * 4] = include_bytes!("../voices.bgra");
         let offset = (skin * 5 + frame - 15) * 64 * 64 * 4;
@@ -694,6 +766,7 @@ impl Crew {
         }
         let hide = !preview && self.visibility.hidden(full, s.crew_fullscreen, down);
         if hide {
+            self.arena.hide();
             for a in &mut self.actors {
                 a.previous = None;
                 if !a.window.is_null() && IsWindowVisible(a.window) != 0 {
@@ -735,6 +808,9 @@ impl Crew {
             .filter(|a| a.departure.is_none())
             .count()
             .max(1) as i32;
+        self.arena.advance(time);
+        self.arena
+            .draw_enemy(time, &self.actors, area, sharing, resized, surface);
         let lane = (area.right - area.left) / count;
         let width = lane.clamp(72, W);
         self.pulses.retain(|name, _| {
@@ -807,49 +883,19 @@ impl Crew {
             if let Some(scene) = &self.scene {
                 stage::perform(scene, time, a, &mut p, area.left, area.right, center);
             }
+            if a.departure.is_none() {
+                let chatting = pair.is_some_and(|(first, second)| i == first || i == second);
+                self.arena
+                    .style(time, a, &mut p, area, guest.is_none() && !chatting);
+                self.arena.social(time, a, &mut p, area, guest.is_none() && !chatting, i, count);
+            }
             if a.local && time < self.muted_warning && a.departure.is_none() {
                 p.act.id = 43;
                 p.act.tick = (time / 125 % 16) as u8;
                 p.act.role = 0;
                 p.fx = Fx::Question;
             }
-            if sharing != a.excluded {
-                if !a.create() {
-                    continue;
-                }
-                let affinity = if sharing {
-                    WDA_EXCLUDEFROMCAPTURE
-                } else {
-                    WDA_NONE
-                };
-                if SetWindowDisplayAffinity(a.window, affinity) == 0 {
-                    ShowWindow(a.window, SW_HIDE);
-                    a.previous = None;
-                    continue;
-                }
-                a.excluded = sharing;
-                a.previous = None;
-            }
-            if a.previous != Some(p)
-                || old != a.x
-                || resized
-                || a.window.is_null()
-                || IsWindowVisible(a.window) == 0
-            {
-                if a.previous == Some(p) && !a.window.is_null() && IsWindowVisible(a.window) != 0 {
-                    SetWindowPos(
-                        a.window,
-                        HWND_TOPMOST,
-                        a.x - W / 2,
-                        area.bottom - H,
-                        0,
-                        0,
-                        SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER,
-                    );
-                } else if surface.render(a, p, area.bottom, true) {
-                    a.previous = Some(p);
-                }
-            }
+            surface.present(a, p, old, resized, sharing, area.bottom);
         }
     }
 }
@@ -877,6 +923,31 @@ unsafe fn fullscreen(hwnd: HWND, monitor: RECT) -> bool {
         && origin.x + r.right >= monitor.right
         && origin.y + r.bottom >= monitor.bottom
 }
+pub(super) unsafe fn hero_portrait(dc:HDC,a:&crate::game::Hero,class:u8,preview:Option<&crate::game::Item>,x:i32,y:i32,size:i32,bg:u32) {
+    let mut gear=[None;15];
+    for obj in a.items.iter().filter(|i|i.equipped).chain(preview) {
+        if let Some(slot)=gear.get_mut(obj.slot as usize){*slot=Some((obj.rarity,obj.plus,obj.kind))}
+    }
+    if a.level==0 && preview.is_none(){
+        for slot in [1,5,8] {gear[slot]=Some((0,1,0))}
+        if class==1{gear[6]=gear[5]}
+    }
+    let mut pixels=[bg;equipment::WIDTH*equipment::HEIGHT];
+    equipment::compose(&mut pixels,class,a.look,&gear,0);
+    let wide=gear[8].is_some_and(|g|g.1>=7)||gear[14].is_some();
+    let side=if wide{80}else{68};
+    let h=size*64/side;
+    let mut info=BITMAPINFO::default();
+    info.bmiHeader=BITMAPINFOHEADER{biSize:40,biWidth:96,biHeight:-64,biPlanes:1,biBitCount:32,..Default::default()};
+    StretchDIBits(dc,x,y+(size-h)/2,size,h,(96-side)/2,0,side,64,pixels.as_ptr().cast(),&info,DIB_RGB_COLORS,SRCCOPY);
+}
+pub(super) unsafe fn item_icon(dc:HDC,class:u8,obj:&crate::game::Item,x:i32,y:i32,size:i32,bg:u32){
+    let pixels=equipment::icon(class,obj.slot,obj.plus,bg);
+    let mut info=BITMAPINFO::default();
+    info.bmiHeader=BITMAPINFOHEADER{biSize:40,biWidth:32,biHeight:-32,biPlanes:1,biBitCount:32,..Default::default()};
+    StretchDIBits(dc,x,y,size,size,0,0,32,32,pixels.as_ptr().cast(),&info,DIB_RGB_COLORS,SRCCOPY);
+}
+
 pub(super) unsafe fn portrait(
     dc: HDC,
     skin: usize,

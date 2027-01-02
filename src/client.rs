@@ -639,6 +639,7 @@ impl Room {
             _ => {}
         }
         let cmd = match action {
+            Action::Game(c) => Request::Game(c),
             Action::SetPresence(value) => Request::SetPresence(value),
             Action::Moderate(i, t, op) => Request::Moderate(i, t, op),
             Action::SetVoiceRight(space, role, b, on) => Request::SetVoiceRight(space, role, b, on),
@@ -907,6 +908,8 @@ impl Room {
     fn reply(&mut self, msg: Message) -> Result<()> {
         match msg {
             Message::Text(data) => match serde_json::from_str(&data)? {
+                Reply::Battle(b) => self.emit(Event::Battle(b)),
+                Reply::Profile(p) if p.space == self.active => self.emit(Event::Profile(p)),
                 Reply::Update(json) => crate::upgrade::offer(json),
                 Reply::Ready { id, offset } => self.accept_file(id, offset, None),
                 Reply::Data { id, offset, data } => self.accept_file(id, offset, Some(data)),
@@ -1252,6 +1255,7 @@ impl App {
         }
         room.command(Request::Spaces);
         room.command(Request::SharedCrew);
+        room.command(Request::Game(crate::game::Cmd::Sync));
         room.command(Request::Theatre(crate::settings::get().personality));
         // Restore the space only. Rejoining voice requires a fresh explicit action.
         let mut restore = (self.active > 1).then_some(self.active);

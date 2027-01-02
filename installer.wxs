@@ -1,5 +1,5 @@
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
-  <Package Name="Tosba" Manufacturer="Tosba" Version="0.13.0" Scope="perUser"
+  <Package Name="Tosba" Manufacturer="Tosba" Version="0.14.2" Scope="perUser"
            UpgradeCode="28D990F6-BFFA-48F1-81C7-0E8577D768E8">
     <MajorUpgrade DowngradeErrorMessage="Daha yeni bir Tosba sürümü yüklü." />
     <MediaTemplate EmbedCab="yes" />

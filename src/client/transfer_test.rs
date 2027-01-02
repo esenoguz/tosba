@@ -721,3 +721,64 @@ async fn theatre_live() -> Result<()> {
     }
     Ok(())
 }
+#[tokio::test]
+#[ignore = "Three disposable accounts in a private space"]
+async fn rpg_live() -> Result<()> {
+    let p = std::env::var("TOSBA_MOD_TEST")?;
+    let mut a = account(&format!("{p}a")).await?;
+    let mut b = account(&format!("{p}b")).await?;
+    let mut c = account(&format!("{p}c")).await?;
+    a.send(json(&Request::CreateSpace(format!("{p}s")))).await?;
+    let Reply::Spaces { active: space, .. } = until(
+        &mut a,
+        |r| matches!(r,Reply::Spaces{active,..} if *active>1),
+    )
+    .await?
+    else {
+        unreachable!()
+    };
+    for (socket, suffix) in [(&mut b, "b"), (&mut c, "c")] {
+        a.send(json(&Request::AddMember(format!("{p}{suffix}"))))
+            .await?;
+        until(
+            socket,
+            |r| matches!(r,Reply::Membership(items) if items.iter().any(|s|s.id==space)),
+        )
+        .await?;
+        socket.send(json(&Request::SwitchSpace(space))).await?;
+        until(
+            socket,
+            |r| matches!(r,Reply::Role{space:id,..} if *id==space),
+        )
+        .await?;
+    }
+    for (i, socket) in [&mut a, &mut b, &mut c].into_iter().enumerate() {
+        use crate::game::Cmd;
+        socket.send(json(&Request::Game(Cmd::Sync))).await?; socket.send(json(&Request::Game(Cmd::Look(i as u8+1)))).await?;
+        socket
+            .send(json(&Request::Game(Cmd::Class(i as u8))))
+            .await?;
+        until(
+            socket,
+            |r| matches!(r,Reply::Profile(v) if v.hero.enabled&&v.hero.class==i as u8),
+        )
+        .await?;
+        socket.send(json(&Request::Voice(true))).await?;
+        until(socket, |r| matches!(r, Reply::VoiceReady(0))).await?;
+    }
+    let mut first = None;
+    for s in [&mut a, &mut b, &mut c] {
+        let Reply::Battle(b) =
+            until(s, |r| matches!(r,Reply::Battle(b) if b.party.len()==3)).await?
+        else {
+            unreachable!()
+        };
+        assert!(b.party.iter().all(|f|f.look==f.class+1));assert_eq!(crate::game::MOBS[b.monster as usize].2,b.area);let bytes = serde_json::to_vec(&b)?;
+        assert_eq!(first.get_or_insert(bytes.clone()), &bytes);
+    }
+    println!(
+        "3 identical battle snapshots: {} bytes",
+        first.unwrap().len()
+    );
+    Ok(())
+}

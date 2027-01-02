@@ -1,0 +1,653 @@
+//! Authoritative one-second simulation. Only the wire snapshot needs to be shared.
+use super::{Reply, Result, Room, crew_ms, economy, json};
+use crate::game::{Battle, Fighter, Hero};
+use std::collections::HashMap;
+
+#[derive(Default)]
+pub(super) struct Engine {
+    arenas: HashMap<(i64, i64), Arena>,
+}
+
+#[derive(Default)]
+struct State {
+    session: u64,
+    taunt: u8,
+    dot: u8,
+    evade: bool,
+    revived: bool,
+    down: u8,
+}
+
+struct Seat<'a> {
+    id: u8,
+    session: u64,
+    name: &'a str,
+    partner: Option<u8>,
+    bond: u8,
+    hero: &'a Hero,
+}
+
+#[derive(Default)]
+struct Arena {
+    area: u8,
+    monster: u8,
+    decks: [Vec<u8>; 2],
+    hp: u32,
+    max_hp: u32,
+    wave: u8,
+    boss_cycle: u8,
+    world_boss: bool,
+    turn: u32,
+    pause: bool,
+    guard: u8,
+    stun: u8,
+    states: HashMap<u8, State>,
+}
+
+// Weighted seconds from the existing voice friendship counters. Never expose
+// the raw score or a partner outside this particular combat party.
+fn bond_tier(score: u64) -> u8 {
+    [180, 900, 3600, 18_000, 72_000].partition_point(|&threshold| threshold <= score) as u8
+}
+
+// Snapshot effect bits 0..7 follow UNIQUE. Higher bits are shared feedback.
+const COMBO: u16 = 1 << 8;
+const PET: u16 = 1 << 9;
+const PROTECTED: u16 = 1 << 10;
+const AURA: u16 = 1 << 11;
+const LINK_HEAL: u16 = 1 << 12;
+
+fn teamwork(party: &mut [Fighter], turn: u32) {
+    for i in 0..party.len() {
+        let Some(j) = party[i].partner.map(usize::from) else {
+            continue;
+        };
+        if i == j || j >= party.len() || party[i].hp == 0 || party[j].hp == 0 {
+            continue;
+        }
+        let bond = party[i].bond;
+        // Several friends may share the same partner. Flags do not stack.
+        let mut flags = 0;
+        if bond >= 2 {
+            flags |= PROTECTED;
+        }
+        if bond >= 3 && turn % 3 == 1 {
+            flags |= COMBO;
+        }
+        if bond >= 5 {
+            flags |= AURA;
+        }
+        party[i].effects |= flags;
+        party[j].effects |= flags;
+        if bond >= 4 && turn % 5 == 1 {
+            // Each beneficiary receives at most one linked heal per round.
+            for k in [i, j] {
+                if party[k].effects & LINK_HEAL == 0 {
+                    let amount = party[k].max_hp.div_ceil(12);
+                    restore(&mut party[k], amount);
+                    party[k].effects |= LINK_HEAL;
+                }
+            }
+        }
+    }
+}
+
+fn restore(f: &mut Fighter, amount: u32) {
+    let gain = amount.min(f.max_hp.saturating_sub(f.hp));
+    f.hp += gain;
+    f.heal += gain;
+}
+
+fn advance(h: &mut Hero, boss: bool, area: u8, friend: bool) {
+    h.kills = h.kills.saturating_add(1);
+    h.bosses = h.bosses.saturating_add(u32::from(boss));
+    h.pet_xp = h.pet_xp.saturating_add(if boss { 5 } else { 1 });
+    let xp = (9 + u32::from(area) * 10) * if boss { 3 } else { 1 };
+    h.xp =
+        h.xp.saturating_add(xp + if friend { xp.div_ceil(10) } else { 0 });
+    let before = h.level;
+    while h.level < 100 && h.xp >= h.next_xp() {
+        h.xp -= h.next_xp();
+        h.level += 1;
+    }
+    if h.level >= 100 {
+        h.xp = 0;
+    }
+    if h.level != before || boss {
+        h.hp = h.max_hp();
+    } else if h.hp > 0 {
+        h.hp = (h.hp + h.max_hp() / 4).min(h.max_hp());
+    }
+}
+
+fn priest(party: &mut [Fighter], skill: u8, power: u32) {
+    if matches!(skill, 3 | 5) {
+        for ally in party.iter_mut().filter(|f| f.hp == 0) {
+            let gain = ally.max_hp / 2;
+            restore(ally, gain);
+            if skill == 3 {
+                break;
+            }
+        }
+    }
+    if skill == 0 {
+        if let Some(ally) = party
+            .iter_mut()
+            .filter(|f| f.hp > 0)
+            .min_by_key(|f| f.hp * 100 / f.max_hp)
+        {
+            restore(ally, power);
+        }
+    } else if matches!(skill, 1 | 4 | 5) {
+        for ally in party.iter_mut().filter(|f| f.hp > 0) {
+            restore(ally, power / 2);
+        }
+    }
+}
+
+impl Arena {
+    fn spawn(&mut self, area: u8, seats: &[Seat<'_>]) {
+        let size = seats.len() as u32;
+        if self.area != area {
+            self.wave = 0;
+            self.decks = Default::default();
+        }
+        self.area = area;
+        self.turn = 0;
+        self.wave = self.wave % 6 + 1;
+        let boss = self.wave == 6;
+        if boss {
+            self.boss_cycle = (self.boss_cycle + 1) % 3;
+        }
+        self.world_boss = boss && self.boss_cycle == 0;
+        let deck = &mut self.decks[boss as usize];
+        if deck.is_empty() {
+            deck.extend(
+                crate::game::MOBS
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, m)| m.2 == area && m.3 == boss)
+                    .map(|(i, _)| i as u8),
+            );
+        }
+        let index = rand::random::<u32>() as usize % deck.len();
+        self.monster = deck.swap_remove(index);
+        let base = 17 + u32::from(area) * 36;
+        self.max_hp =
+            base * (8 + if boss { 3 } else { u32::from(self.monster % 3) }) * (4 + 3 * size) / 7;
+        // Veterans returning to the starting area should still see a fight.
+        self.max_hp = self
+            .max_hp
+            .max(3 * seats.iter().map(|s| s.hero.attack()).sum::<u32>());
+        if boss {
+            self.max_hp *= if self.world_boss { 3 } else { 2 };
+        }
+        self.hp = self.max_hp;
+        self.guard = 0;
+        self.stun = 0;
+        for state in self.states.values_mut() {
+            state.evade = false;
+            state.taunt = 0;
+            state.revived = false;
+            state.dot = 0;
+        }
+    }
+
+    fn round(&mut self, seats: &[Seat<'_>], area: u8) -> Battle {
+        if self.hp == 0 || self.area != area {
+            self.spawn(area, seats);
+        }
+        self.turn += 1;
+        self.states
+            .retain(|id, _| seats.iter().any(|s| s.id == *id));
+        let mut party: Vec<_> = seats
+            .iter()
+            .map(|seat| {
+                let h = seat.hero;
+                let state = self.states.entry(seat.id).or_default();
+                if state.session != seat.session {
+                    *state = State {
+                        session: seat.session,
+                        ..Default::default()
+                    };
+                }
+                let max_hp = h.max_hp();
+                let mut f = Fighter {
+                    name: seat.name.into(),
+                    class: h.class,
+                    look: h.look,
+                    level: h.level,
+                    hp: h.hp.min(max_hp),
+                    max_hp,
+                    pet: h.pet,
+                    evolution: h.evolution(),
+                    skill: 255,
+                    friend: seat.bond > 0,
+                    partner: seat.partner,
+                    bond: seat.bond,
+                    ..Default::default()
+                };
+                for item in h.items.iter().filter(|x| x.equipped) {
+                    if let Some(slot) = f.gear.get_mut(item.slot as usize) {
+                        *slot = Some((item.rarity, item.plus, item.kind));
+                    }
+                }
+                if f.hp == 0 {
+                    state.down += 1;
+                    if state.down >= 4 {
+                        let hp = f.max_hp;
+                        restore(&mut f, hp);
+                    }
+                } else {
+                    state.down = 0;
+                }
+                f
+            })
+            .collect();
+
+        teamwork(&mut party, self.turn);
+        let mut taunt = None;
+        for (i, seat) in seats.iter().enumerate() {
+            if party[i].hp == 0 {
+                continue;
+            }
+            let state = self.states.get_mut(&seat.id).unwrap();
+            let h = seat.hero;
+            let skill = if self.turn % 3 == 1 {
+                h.skill.min(h.highest_skill())
+            } else {
+                255
+            };
+            let power = h.attack();
+            let mut percent = if skill == 255 {
+                100
+            } else {
+                145 + u32::from(skill) * 23
+            };
+            if party[i].friend {
+                percent += 8;
+            }
+            if party[i].effects & COMBO != 0 {
+                percent += 25;
+            }
+            if self.turn % 4 == 1 {
+                let evo = u32::from(party[i].evolution);
+                party[i].effects |= PET;
+                match h.pet {
+                    0 => state.dot = state.dot.max(2 + evo as u8),
+                    1 => percent += 25 + 10 * evo,
+                    2 => restore(&mut party[i], power / 3 + 2 * evo),
+                    3 => percent += (if self.wave == 6 { 45 } else { 20 }) + 10 * evo,
+                    4 => state.evade |= self.turn % 8 == 1,
+                    5 => self.guard = self.guard.max(2 + evo as u8),
+                    6 => priest(&mut party, 0, power / 2 + 2 * evo),
+                    _ => priest(&mut party, 1, power / 3 + 2 * evo),
+                }
+            }
+            let roll = rand::random::<u32>();
+            let mut crit = roll % 100 < if h.class == 1 { 19 } else { 8 };
+            match (h.class, skill) {
+                (0, 1 | 5) => {
+                    state.taunt = 3;
+                    if skill == 5 {
+                        self.guard = 3;
+                    }
+                }
+                (0, 2) | (3, 2) => self.guard = 3,
+                (0, 3) => restore(&mut party[i], power),
+                (0, 4) | (2, 4) => self.stun = 3,
+                (1, 1) => percent += 45,
+                (1, 2) | (2, 1) | (2, 5) => state.dot = 3,
+                (1, 3) => state.evade = true,
+                (1, 4) => crit = true,
+                (1, 5) if self.hp * 100 < self.max_hp * 35 => percent *= 2,
+                (2, 2) => self.stun = self.stun.max(2),
+                (2, 3) => percent += 60,
+                (3, 0..=5) => priest(&mut party, skill, power),
+                _ => {}
+            }
+            if h.unique(1) && self.turn % 3 == 0 {
+                // One shared enemy: lightning chains through allies back to it.
+                let links = party.iter().filter(|f| f.hp > 0).count().saturating_sub(1);
+                percent += 70 + 5 * links.min(9) as u32;
+                party[i].effects |= 1 << 1;
+            }
+            if h.unique(3) && skill != 255 {
+                state.dot = 3;
+                party[i].effects |= 1 << 3;
+            }
+            if h.unique(4) && (roll / 100) % 4 == 0 {
+                percent *= 2;
+                party[i].effects |= 1 << 4;
+            }
+            if h.unique(6) && (roll / 400) % 5 == 0 {
+                self.stun = self.stun.max(2);
+                party[i].effects |= 1 << 6;
+            }
+            if h.unique(7) && self.turn % 5 == 1 {
+                self.guard = self.guard.max(2);
+                party[i].effects |= 1 << 7;
+            }
+            if state.taunt > 0 {
+                taunt = Some(i);
+                state.taunt -= 1;
+            }
+            if state.dot > 0 {
+                percent += 25;
+                state.dot -= 1;
+            }
+            let f = &mut party[i];
+            f.skill = skill;
+            f.crit = crit;
+            f.damage = power * percent / 100 * if crit { 2 } else { 1 };
+            if h.unique(0) {
+                let gain = f.damage / 8;
+                restore(f, gain);
+                f.effects |= 1;
+            }
+            self.hp = self.hp.saturating_sub(f.damage);
+        }
+
+        let boss = self.wave == 6;
+        let pulse = boss && self.turn % (if self.world_boss { 4 } else { 6 }) == 0;
+        if self.hp > 0 && self.turn % 2 == 0 && (self.stun == 0 || pulse) {
+            let target = taunt.or_else(|| {
+                party
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, f)| f.hp > 0)
+                    .min_by_key(|(_, f)| rand::random::<u32>() / if f.class == 0 { 2 } else { 1 })
+                    .map(|(i, _)| i)
+            });
+            for (i, f) in party.iter_mut().enumerate() {
+                if f.hp == 0 || (Some(i) != target && !pulse) {
+                    continue;
+                }
+                let h = seats[i].hero;
+                let state = self.states.get_mut(&seats[i].id).unwrap();
+                if std::mem::take(&mut state.evade) {
+                    continue;
+                }
+                let raw = (14 + 19 * u32::from(area)) * if boss { 3 } else { 2 } / 2;
+                let mut hit = raw.saturating_sub(h.defense() / 2).max(raw / 5);
+                if f.effects & AURA != 0 {
+                    hit = (hit * 75).div_ceil(100);
+                } else if f.effects & PROTECTED != 0 {
+                    hit = (hit * 88).div_ceil(100);
+                }
+                f.hp = f.hp.saturating_sub(if self.guard > 0 || taunt == Some(i) {
+                    hit.div_ceil(2)
+                } else {
+                    hit
+                });
+                if f.hp == 0 && !state.revived && h.unique(2) {
+                    state.revived = true;
+                    f.effects |= 1 << 2;
+                    let gain = f.max_hp / 2;
+                    restore(f, gain);
+                }
+            }
+        }
+        self.guard = self.guard.saturating_sub(1);
+        self.stun = self.stun.saturating_sub(1);
+        self.pause = self.hp == 0;
+        if self.pause {
+            for (f, seat) in party.iter_mut().zip(seats) {
+                if seat.hero.unique(5) {
+                    f.effects |= 1 << 5;
+                }
+            }
+        }
+        Battle {
+            at: crew_ms() + 150,
+            area,
+            monster: self.monster,
+            boss,
+            world_boss: self.world_boss,
+            entrance: self.turn == 1,
+            hp: self.hp,
+            max_hp: self.max_hp,
+            party,
+            ..Default::default()
+        }
+    }
+}
+
+pub(super) fn tick(room: &mut Room) -> Result<()> {
+    let mut groups = HashMap::new();
+    for (&id, l) in &room.members {
+        if l.user.voice && l.hero.as_ref().is_some_and(|h| h.enabled) {
+            groups
+                .entry((l.media_space(), l.lobby()))
+                .or_insert_with(Vec::new)
+                .push(id);
+        }
+    }
+    room.engine.arenas.retain(|key, _| groups.contains_key(key));
+    for (key, mut seats) in groups {
+        seats.sort_unstable();
+        let arena = room.engine.arenas.entry(key).or_default();
+        if std::mem::take(&mut arena.pause) {
+            continue;
+        }
+        let roster: Vec<_> = seats
+            .iter()
+            .map(|&id| {
+                let link = &room.members[&id];
+                let partner = link
+                    .player
+                    .partner
+                    .get()
+                    .and_then(|other| seats.iter().position(|&id| id == other))
+                    .map(|index| index as u8);
+                Seat {
+                    id,
+                    session: link.user.session,
+                    name: &link.user.name,
+                    hero: link.hero.as_ref().unwrap(),
+                    partner,
+                    bond: partner.map_or(0, |_| bond_tier(link.player.score.get())),
+                }
+            })
+            .collect();
+        let area = roster.iter().map(|seat| seat.hero.area).min().unwrap();
+        let mut b = arena.round(&roster, area);
+        for (&id, f) in seats.iter().zip(&b.party) {
+            let h = room.members.get_mut(&id).unwrap().hero.as_mut().unwrap();
+            if f.hp == 0 && h.hp > 0 {
+                h.deaths = h.deaths.saturating_add(1);
+            }
+            h.hp = f.hp;
+            if b.hp == 0 {
+                advance(h, b.boss, area, f.friend);
+                if b.world_boss {
+                    h.gems = h.gems.saturating_add(2);
+                    h.chests[3] = h.chests[3].saturating_add(1);
+                }
+                let old = h.chests;
+                if let Some(rarity) = economy::reward(room, id, b.boss, area) {
+                    b.drops.push((f.name.clone(), rarity));
+                }
+                let h = room.members[&id].hero.as_ref().unwrap();
+                if let Some(idx) = h.chests.iter().zip(old).position(|(&v, n)| v > n) {
+                    b.chest = Some((f.name.clone(), idx as u8));
+                }
+            }
+        }
+        if b.hp == 0 {
+            economy::guild_xp(room, key.0, b.boss, seats.len() as u32)?;
+        }
+        let packet = json(&Reply::Battle(b));
+        for id in seats {
+            let _ = room.members[&id].control.try_send(packet.clone());
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn seat(id: u8, h: &Hero) -> Seat<'_> {
+        Seat {
+            id,
+            hero: h,
+            name: "Tosba",
+            session: 1,
+            partner: None,
+            bond: 0,
+        }
+    }
+
+    #[test]
+    fn bestiary_rotates_every_species_in_its_own_region() {
+        let h = Hero::new(0);
+        let mut a = Arena::default();
+        let mut seen = std::collections::HashSet::new();
+        for zone in 0..10 {
+            for _ in 0..240 {
+                a.spawn(zone, &[seat(1, &h)]);
+                let mob = crate::game::MOBS[a.monster as usize];
+                assert_eq!((mob.2, mob.3), (zone, a.wave == 6));
+                seen.insert(a.monster);
+            }
+        }
+        assert_eq!(seen.len(), crate::game::MOBS.len());
+    }
+    #[test]
+    fn every_class_can_clear_six_waves_and_reach_the_first_boss() {
+        for class in 0..4 {
+            let mut h = Hero::new(class);
+            let mut a = Arena::default();
+            for wave in 1..=6 {
+                for turn in 1..=40 {
+                    let b = a.round(&[seat(1, &h)], 0);
+                    let f = &b.party[0];
+                    assert_eq!(b.boss, wave == 6);
+                    assert!(f.hp <= f.max_hp);
+                    h.hp = f.hp;
+                    if b.hp == 0 {
+                        advance(&mut h, b.boss, 0, false);
+                        break;
+                    }
+                    assert!(turn < 40);
+                }
+            }
+            assert_eq!((h.kills, h.bosses, h.level, h.pet_xp), (6, 1, 2, 10));
+        }
+    }
+
+    #[test]
+    fn skills_are_limited_by_level_and_recharge_on_the_server() {
+        for class in 0..4 {
+            for (idx, lvl) in crate::game::LEVELS.iter().enumerate() {
+                let mut h = Hero::new(class);
+                h.level = *lvl;
+                h.skill = 5;
+                let mut arena = Arena::default();
+                // A lucky critical strike must not reset the cooldown by
+                // spawning a fresh encounter halfway through this test.
+                arena.spawn(9, &[seat(0, &h)]);
+                arena.max_hp = 100_000;
+                arena.hp = arena.max_hp;
+                for expected in [idx as u8, 255, 255, idx as u8] {
+                    let b = arena.round(&[seat(0, &h)], 9);
+                    assert_eq!(b.party[0].skill, expected);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn priest_revives_only_at_the_right_skill_and_hp_is_capped() {
+        let mut priest = Hero::new(3);
+        let mut ally = Hero::new(0);
+        ally.hp = 0;
+        priest.level = 29;
+        let test = |p: &Hero| {
+            Arena::default()
+                .round(&[seat(0, &ally), seat(1, p)], 0)
+                .party[0]
+                .hp
+        };
+        assert_eq!(test(&priest), 0);
+        priest.level = 30;
+        assert_eq!(test(&priest), ally.max_hp() / 2);
+        priest.level = 75;
+        assert!(test(&priest) <= ally.max_hp());
+        assert!(test(&priest) > ally.max_hp() / 2);
+    }
+
+    #[test]
+    fn friendship_boost_and_level_cap() {
+        let mut h = Hero::new(2);
+        advance(&mut h, false, 0, true);
+        assert_eq!(h.xp, 10);
+        h.level = 99;
+        h.xp = h.next_xp() - 1;
+        advance(&mut h, true, 9, true);
+        assert_eq!((h.level, h.xp, h.hp), (100, 0, h.max_hp()));
+    }
+
+    #[test]
+    fn linked_healing_is_capped_and_never_revives() {
+        assert_eq!(
+            [0, 180, 900, 3600, 18_000, 72_000].map(bond_tier),
+            [0, 1, 2, 3, 4, 5]
+        );
+        let pair = |partner| Fighter {
+            hp: 60,
+            max_hp: 120,
+            bond: 5,
+            partner: Some(partner),
+            ..Default::default()
+        };
+        let mut party = [pair(1), pair(0), pair(0), pair(0)];
+        party[3].hp = 0;
+        teamwork(&mut party, 1);
+        for f in &party[..3] {
+            assert_eq!(f.effects, COMBO | PROTECTED | AURA | LINK_HEAL);
+            assert_eq!((f.hp, f.heal), (70, 10));
+        }
+        assert_eq!((party[3].hp, party[3].effects), (0, 0));
+    }
+
+    #[test]
+    fn world_boss_is_every_third_regional_boss_and_scales_with_party() {
+        let h = Hero::new(0);
+        let mut solo = Arena::default();
+        let mut duo = Arena::default();
+        for wave in 1..=36 {
+            solo.spawn(0, &[seat(1, &h)]);
+            duo.spawn(0, &[seat(1, &h), seat(2, &h)]);
+            assert_eq!(solo.world_boss, wave % 18 == 0);
+            if solo.world_boss {
+                assert!(duo.world_boss && duo.max_hp > solo.max_hp);
+                assert!(crate::game::MOBS[duo.monster as usize].3);
+            }
+        }
+    }
+
+    #[test]
+    fn companion_and_unique_effects_are_in_the_snapshot() {
+        let mut h = Hero::new(0);
+        for kind in [0, 1, 3, 5, 7] {
+            h.items.push(crate::game::Item {
+                equipped: true,
+                slot: kind,
+                rarity: 6,
+                kind,
+                ..Default::default()
+            });
+        }
+        let mut arena = Arena::default();
+        let first = arena.round(&[seat(1, &h)], 9);
+        let expected = PET | 1 | (1 << 3) | (1 << 7);
+        assert_eq!(first.party[0].effects, expected);
+        assert_eq!(arena.round(&[seat(1, &h)], 9).party[0].effects, 1);
+        arena.hp = 1;
+        let last = arena.round(&[seat(1, &h)], 9);
+        assert_eq!(last.party[0].effects, 1 | (1 << 1) | (1 << 5));
+    }
+}

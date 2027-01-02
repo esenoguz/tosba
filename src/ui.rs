@@ -2,6 +2,7 @@
 //! Network and media workers communicate only through the model channels.
 #![allow(unsafe_op_in_unsafe_fn)]
 
+mod adventure;
 mod crew;
 mod handoff;
 mod image_edit;
@@ -346,6 +347,7 @@ struct Ui {
     chrome: Cell<Chrome>,
     divider: Cell<Option<bool>>,
     region_fallback: bool,
+    adventure: RefCell<adventure::View>,
     picker: RefCell<Option<picker::Picker>>,
     crew: RefCell<crew::Crew>,
     overlay: RefCell<overlay::Overlay>,
@@ -445,6 +447,7 @@ impl Ui {
         let mode = if self.editor.borrow().is_some()
             || self.space_dialog.get().is_some()
             || self.picker.borrow().is_some()
+            || self.adventure.borrow().open
             || self.prefs.borrow().is_some()
         {
             Chrome::Modal
@@ -510,7 +513,9 @@ impl Ui {
         ];
         let tab = self.prefs.borrow().as_ref().map(|p| p.tab);
         let dialog = self.space_dialog.get();
-        let picking = self.picker.borrow().is_some() || self.editor.borrow().is_some();
+        let picking = self.adventure.borrow().open
+            || self.picker.borrow().is_some()
+            || self.editor.borrow().is_some();
         self.position_dialog(width, height, dpi);
         let gear = self.child(GEAR);
         let (gx, gy) = if connected {
@@ -627,7 +632,8 @@ impl Ui {
         }
     }
     unsafe fn submit(&self, id: i32) {
-        if self.picker.borrow().is_some()
+        if self.adventure.borrow().open
+            || self.picker.borrow().is_some()
             || self.space_dialog.get().is_some()
             || self.state.borrow().switching
         {
@@ -784,7 +790,12 @@ impl Ui {
                     Event::Disconnected("Bağlantı kapandı. Tosba’yı yeniden aç.".into())
                 }
             };
-            changed = true;
+            // Battle frames are painted by Crew on its own clock.
+            changed |= match &event {
+                Event::Battle(_) => false,
+                Event::Profile(_) => self.adventure.borrow().open,
+                _ => true,
+            };
             match event {
                 Event::Admin { space, members } => {
                     if state.active == space {
@@ -915,6 +926,7 @@ impl Ui {
                     page = true;
                 }
                 Event::Disconnected(reason) => {
+                    self.adventure.replace(Default::default());
                     self.crew.borrow_mut().reset();
                     self.space_dialog.set(None);
                     photos::clear();
@@ -928,6 +940,8 @@ impl Ui {
                     break;
                 }
                 Event::Status(status) => state.status = status,
+                Event::Profile(profile) => self.adventure.borrow_mut().update(profile),
+                Event::Battle(b) => self.crew.borrow_mut().battle(b),
                 Event::Scene(scene) => self.crew.borrow_mut().cue(scene),
                 Event::Expression { name, at, level } => {
                     self.crew.borrow_mut().expression(name, at, level)
@@ -1049,6 +1063,7 @@ impl Ui {
             let visible = self.state.borrow().own().is_some_and(|m| m.voice);
             if visible != (IsWindowVisible(self.child(VOICE)) != 0)
                 && self.prefs.borrow().is_none()
+                && !self.adventure.borrow().open
                 && self.space_dialog.get().is_none()
                 && self.picker.borrow().is_none()
             {
@@ -1723,7 +1738,11 @@ impl Ui {
             SetViewportOrgEx(dc, 0, scaled(inset, self.dpi.get()), null_mut());
         }
         panel(dc, rect(0, 0, width + 1, height + 1), BG, 0);
-        if let Some(e) = self.editor.borrow().as_ref() {
+        if self.adventure.borrow().open {
+            self.adventure
+                .borrow_mut()
+                .paint(dc, &fonts, &state, width, height);
+        } else if let Some(e) = self.editor.borrow().as_ref() {
             e.paint(dc, &fonts, width, height)
         } else if let Some(dialog) = self.space_dialog.get() {
             self.paint_dialog(dc, &fonts, &state, width, height, dialog);
@@ -1787,6 +1806,9 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         ui.hide_reader();
     }
     if ui.tray_event(msg, wp, lp) {
+        return 0;
+    }
+    if ui.adventure_event(msg, wp, lp) {
         return 0;
     }
     if ui.editor_event(msg, wp, lp) || ui.presence_event(msg, lp) {
@@ -2022,6 +2044,12 @@ unsafe fn dispatch(ui: &Ui, message: &MSG) -> bool {
         ui.stop_handoff();
         return true;
     }
+    if ui.adventure.borrow().open && message.message == WM_KEYDOWN {
+        if message.wParam as u16 == VK_ESCAPE {
+            ui.close_adventure();
+        }
+        return true;
+    }
     if ui.edit_key(message) {
         return true;
     }
@@ -2142,6 +2170,7 @@ pub fn run(bridge: Bridge) -> Result<()> {
             chrome: Cell::new(Chrome::Login),
             region_fallback,
             divider: Cell::new(None),
+            adventure: RefCell::default(),
             picker: RefCell::default(),
             crew: RefCell::default(),
             overlay: RefCell::new(overlay::Overlay::new()),

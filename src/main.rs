@@ -2,6 +2,7 @@
 mod client;
 mod control;
 mod device;
+mod game;
 mod live;
 mod model;
 mod peer;

@@ -1,0 +1,66 @@
+# Tosba RPG
+
+Sol çubuktaki **RPG** düğmesine bas, bir sınıf seç ve ses kanalına gir. Karakterin otomatik savaşır. Masaüstü Ekibi açıksa görev çubuğunun üzerinde savaşı izleyebilirsin. Konuşma, karşılama ve fısıldaşma animasyonları geçici olarak savaş pozunun önüne geçebilir. Savaş sunucuda devam eder.
+
+**Avı durdur** düğmesi karakterini savaştan çıkarır. Sprite görünürlüğü ayrı bir ayardır. Ses kanalından çıkarsan av durur. Özel mesajlara veya başka bir sunucunun sohbetine bakarken ses kanalında kalırsan av sürer.
+
+## Sınıflar ve ilerleme
+
+| Sınıf | Sv. 1 | Sv. 5 | Sv. 15 | Sv. 30 | Sv. 50 | Sv. 75 |
+|---|---|---|---|---|---|---|
+| Warrior | Ezici Darbe | Meydan Oku | Demir Duvar | Kan Yemini | Yer Sarsıntısı | Son Kale |
+| Rogue | Hızlı Kesik | Çifte Hançer | Zehirli Uç | Sis Adımı | Kusursuz Vuruş | Gece İnfazı |
+| Mage | Kıvılcım | Kor Mührü | Kırağı | Zincir Yıldırım | Buz Hapishanesi | Göktaşı |
+| Priest | Şifa | Bahar Duası | Kutsal Siper | Can Nefesi | Şafak Patlaması | Yeniden Doğuş |
+
+Yetenekler sekmesinden kullanacağın beceriyi sabitleyebilirsin. Otomatik mod en yüksek açık beceriyi kullanır. Sınıf değiştirince seviyen korunur ve seçim otomatiğe döner.
+
+Her on seviyede yeni bir bölge açılır. Üst sınır 100. Grup, üyelerin seçtiği bölgelerden en düşük seviyeli olanında savaşır. Her altıncı düşman bir boss. Arkadaşlık bağı gelişmiş ikililer aynı gruptayken ek hasar ve deneyim kazanır. Her yoldaş kendi deneyimini saklar, 20 XP başına bir seviye kazanır ve 100 ile 500 XP’de evrim geçirir.
+
+## Ortak av ve dünya bossu
+
+Her ses kanalının ayrı bir avı vardır. Her üç boss karşılaşmasından birinde bölgenin bossu dünya bossu olarak gelir. Bu düşmanın canı, aynı grup için normal bossun canından %50 daha fazladır. Dört turda bir tüm gruba saldırır. Zaferde her avcı normal ganimetin yanında iki mücevher ve bir kristal sandık alır. Kanalda etkin avcı kalmadığında karşılaşma sayacı sıfırlanır.
+
+Yoldaşlar ilk turdan başlayarak dört turda bir savaşa katılır. Ejderha yakar, kurt ek hasar verir, tilki bosslara daha güçlü vurur. Kedi sahibini, unicorn en yaralı kişiyi, civciv tüm ekibi iyileştirir. Tosba gruba kalkan verir. Hayalet sekiz turda bir sonraki saldırıdan kaçmanı sağlar.
+
+## Arkadaşlık bağı
+
+Bağ puanı birlikte geçirilen sesli sohbet süresinden ve karşılıklı konuşma turlarından oluşur. Aynı ava katılan en güçlü sohbet eşinle aşağıdaki bonusları alırsın. Aynı koruma ve iyileştirme bir tur içinde birden çok kez uygulanmaz.
+
+| Bağ | En az puan | Etki |
+|---|---:|---|
+| Tanıdık | 0 | Ortak av |
+| Arkadaş | 180 | Hasar katsayısına 8 puan ve yaklaşık %10 ek deneyim |
+| Yakın arkadaş | 900 | Gelen hasarda %12 azalma |
+| Dost | 3.600 | Üç turda bir ortak vuruş |
+| Kardeş | 18.000 | Beş turda bir iki oyuncuya da azami canının 1/12'si kadar şifa |
+| Efsanevi dostluk | 72.000 | Ortak aura ile toplam %25 hasar azaltma |
+
+## Ganimet ve takas
+
+- İlk sınıf seçiminde iki takılı eşya, 100 altın ve üç sandık alırsın. Çanta 60 eşyalıktır. Dolunca yeni düşen eşya otomatik satılır. Sandık açmak için yer gerekir.
+- 15 ekipman yuvası ve yedi nadirlik var. Unique eşyalar özel güç verir. Geliştirme +10'a kadar gider. Başarısız denemede ödediğin altın gider, eşyan korunur.
+- Kilitli veya takılı eşyalar satılamaz, takasa ve lonca kasasına konulamaz. Kilitli eşyalar geliştirilemez.
+- Takasta karşılık eklemeden iki taraf da onaylarsa eşya hediye edilir. Karşılık değişirse onaylar sıfırlanır. Bağlantı koparsa veya taraflardan biri sunucu değiştirirse teklif kapanır.
+
+## Lonca
+
+Her Tosba sunucusu ayrı bir loncadır. Kahraman ve çanta hesabına bağlıdır. Lonca deneyimi avın yapıldığı ses sunucusuna gider. Kasa ve bağış işlemleri ekranda açık olan sunucuya aittir.
+
+Üyeler 100 altın bağışlayabilir veya kasaya eşya bırakabilir. Sunucu sahibi ve yöneticiler kasadan eşya çekebilir, kale geliştirebilir ve loncayı savaş sırasına sokabilir. İki lonca eşleşince sunucu kale, lonca seviyesi ve şans üzerinden sonucu anında hesaplar. Kazanan hazineye 250 altın ekler.
+
+## İzometrik savaş
+
+Yaratıklar sekmesinde galeri numaraları yazıyor. Seçilen 60 yaratık 10 bölgeye dağıtıldı. Her bölgede beş normal yaratık ve bir boss var. Üçüncü boss karşılaşmasında bölge bossunun daha büyük ve güçlü dünya sürümü gelir.
+
+Dört sınıfın kadın ve erkek seçenekleriyle iki saç stili var. Savaşta ve kahraman önizlemesinde 15 yuva birbirinden bağımsız çizilir. Her parçanın +0 başlangıç görünümü ve +1 ile +10 arasında on ayrı tasarımı var. Bir eşyayı geliştirmen diğer parçaları değiştirmez. Kanatlar yalnızca kanat takılıyken görünür. Rogue sol elde ikinci hançer, diğer sınıflar kalkan kullanır. İki yüzük aynı tasarım serisini kullanır ve iki farklı ele takılır. Aynı tür ve seviyedeki eşyalar temel çizimi paylaşır. Nadirlik ve özel güçlerin efektleri ayrıca işlenir.
+
+Çantada bir eşyanın üzerine gelerek kahramanında nasıl görüneceğini inceleyebilirsin. [Ekipman atölyesinde](https://92.6.56.131/tosba/08a3dd8d23f7491f-v2/ekipman-01.html) geliştirme seviyelerini ücretsiz deneyebilirsin. Önizleme oyun hesabına yazılmaz.
+
+Sunucudaki sıra ve ortak zaman damgası iki çapraz sıradaki konumu ve hamleleri belirler. Ekran daraldığında aralık küçülür. Görev çubuğunun üzerinde sadece karakter ve efektlerin kendi küçük pencereleri çizilir. Saniyede sekiz animasyon adımı kullanılır. Aynı anda birden fazla sandık açılırsa son açılış, birden fazla takas olursa son teslim animasyonu gösterilir. Tüm ödüller ayrı hesaplanır.
+
+## Kayıt ve senkronizasyon
+
+Sunucu her ses kanalı için saniyede bir savaş turu hesaplar. Her oyuncu aynı zaman damgalı sonucu alır. İstemciler animasyonu yerel olarak çizer. Geciken karelerin ardından yeni tur verisiyle devam edilir. Ağ gecikmesi ve ekran yenileme hızı görüntünün birkaç kare farklı başlamasına yol açabilir.
+
+Av ilerlemesi yaklaşık 10 saniyede bir ve normal oturum kapanışında SQLite'a yazılır. Sunucu beklenmedik şekilde kapanırsa son kayıt sonrasındaki av ilerlemesi kaybolabilir. Takaslar ve kasa işlemleri kendi veritabanı işlemlerinde kaydedilir.

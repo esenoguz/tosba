@@ -46,9 +46,16 @@ mod messages;
 #[path = "server/permissions.rs"]
 mod permissions;
 
+#[path = "server/economy.rs"]
+mod economy;
+#[path = "server/rpg.rs"]
+mod rpg;
 #[path = "server/theatre.rs"]
 mod theatre;
 struct Link {
+    hero: Option<crate::game::Hero>,
+    deal: Option<crate::game::Trade>,
+    game_time: u64,
     player: theatre::Player,
     // Only set while browsing another space during an active call or stream.
     anchor: Option<(i64, Role)>,
@@ -67,6 +74,7 @@ struct Link {
 }
 
 struct Room {
+    engine: rpg::Engine,
     db: Connection,
     members: HashMap<u8, Link>,
     auth: Auth,
@@ -181,6 +189,7 @@ impl Room {
     fn handle(&mut self, id: u8, req: Request) -> Result<()> {
         // Ephemeral animation events bypass the roster and persistent room state.
         match req {
+            Request::Game(cmd) => return economy::command(self, id, cmd),
             Request::Theatre(personality) => {
                 if let Some(l) = self.members.get_mut(&id) {
                     l.player.enabled = true;
@@ -629,6 +638,7 @@ impl Room {
         let muted = self.muted_in(active, &key)?;
         if active != old {
             self.cancel_channel_upload(id)?;
+            economy::cancel(self, id);
         }
         let link = self.members.get_mut(&id).unwrap();
         link.role = role;
@@ -668,6 +678,7 @@ impl Room {
         }
         if initial || active != old {
             self.photos(id)?;
+            economy::push(self, id, "");
         }
         Ok(())
     }
@@ -770,6 +781,7 @@ impl Room {
 #[test]
 fn crew_expressions_are_ephemeral_scoped_and_rate_limited() -> Result<()> {
     let mut room = Room {
+        engine: Default::default(),
         db: Connection::open_in_memory()?,
         members: HashMap::new(),
         auth: Default::default(),
@@ -781,6 +793,9 @@ fn crew_expressions_are_ephemeral_scoped_and_rate_limited() -> Result<()> {
         room.members.insert(
             id,
             Link {
+                hero: None,
+                deal: None,
+                game_time: 0,
                 player: Default::default(),
                 anchor: None,
                 role: Role::Member,
@@ -856,6 +871,7 @@ impl Drop for Session {
         let mut room = self.room.lock().unwrap();
         room.auth.write().unwrap().remove(&self.username);
         if room.members.contains_key(&self.id) {
+            economy::logout(&mut room, self.id);
             room.exit_scene(self.id, true);
         }
         if let Some(old) = room.members.remove(&self.id) {
@@ -1024,6 +1040,9 @@ fn join(
     room.members.insert(
         id,
         Link {
+            hero: None,
+            deal: None,
+            game_time: 0,
             player: Default::default(),
             anchor: None,
             role,
@@ -1230,6 +1249,7 @@ fn init_schema(db: &mut Connection) -> Result<()> {
         "Veritabanı ilişkileri doğrulanamadı."
     );
     permissions::schema(&tx)?;
+    economy::schema(&tx)?;
     messages::schema(&tx)?;
     ensure!(
         tx.query_row("PRAGMA foreign_key_check", [], |_| Ok(()))
@@ -1259,10 +1279,36 @@ pub async fn run() -> Result<()> {
     let mut db = Connection::open("/var/lib/ses/chat.sqlite")?;
     init_schema(&mut db)?;
     let shared = Arc::new(Mutex::new(Room {
+        engine: Default::default(),
         db,
         members: HashMap::new(),
         auth,
     }));
+    let games = shared.clone();
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(std::time::Duration::from_secs(1));
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut t = 0u64;
+        loop {
+            ticker.tick().await;
+            t += 1;
+            let mut room = games.lock().unwrap();
+            if !room
+                .members
+                .values()
+                .any(|l| l.user.voice && l.hero.as_ref().is_some_and(|h| h.enabled))
+            {
+                room.engine = Default::default();
+                continue;
+            }
+            if let Err(e) = rpg::tick(&mut room) {
+                eprintln!("rpg {e}")
+            }
+            if t % 10 == 0 {
+                economy::checkpoint(&room)
+            }
+        }
+    });
     let cleanup = shared.clone();
     tokio::spawn(async move {
         loop {

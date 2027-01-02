@@ -3,6 +3,9 @@ fn main() {
     println!("SES sunucusu Linux üzerinde çalışır.");
 }
 #[cfg(target_os = "linux")]
+#[path = "../game.rs"]
+mod game;
+#[cfg(target_os = "linux")]
 #[path = "../relay.rs"]
 mod relay;
 #[cfg(target_os = "linux")]

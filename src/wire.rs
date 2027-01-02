@@ -48,6 +48,7 @@ pub struct Channel {
 
 #[derive(Serialize, Deserialize)]
 pub enum Request {
+    Game(crate::game::Cmd),
     AssistanceReady,
     Control(u8, u64, u64, Control),
     SetPresence(Presence),
@@ -119,6 +120,8 @@ pub enum Request {
 
 #[derive(Serialize, Deserialize)]
 pub enum Reply {
+    Profile(crate::game::Profile),
+    Battle(crate::game::Battle),
     Control(u8, u64, u64, Control),
     Whisper {
         from: String,
