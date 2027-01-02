@@ -1,10 +1,11 @@
 use super::*;
 use crate::wire::Presence;
-const ITEMS: [Presence; 4] = [
+const ITEMS: [Presence; 5] = [
     Presence::Online,
     Presence::Away,
     Presence::Busy,
     Presence::Gaming,
+    Presence::Offline,
 ];
 impl Presence {
     pub(super) fn label(self) -> &'static str {
@@ -13,6 +14,7 @@ impl Presence {
             Self::Away => "Boşta",
             Self::Busy => "Meşgul",
             Self::Gaming => "Oyunda",
+            Self::Offline => "Çevrimdışı",
         }
     }
     pub(super) fn color(self) -> u32 {
@@ -21,17 +23,18 @@ impl Presence {
             Self::Away => rgb(0xf0b232),
             Self::Busy => RED,
             Self::Gaming => rgb(0x9994ff),
+            Self::Offline => rgb(0x888f9c),
         }
     }
 }
 fn row(s: &State, h: i32, i: usize) -> RECT {
-    rect(RAIL + 10, h - 212 + 36 * i as i32, s.side() - RAIL - 20, 36)
+    rect(RAIL + 10, h - 248 + 36 * i as i32, s.side() - RAIL - 20, 36)
 }
 impl Ui {
     pub(super) unsafe fn paint_presence(&self, dc: HDC, f: &Fonts, s: &State, h: i32) {
         panel(
             dc,
-            rect(RAIL + 4, h - 244, s.side() - RAIL - 8, 183),
+            rect(RAIL + 4, h - 280, s.side() - RAIL - 8, 219),
             DEEP,
             12,
         );
@@ -40,7 +43,7 @@ impl Ui {
             f.small,
             MUTED,
             "DURUMUN",
-            rect(RAIL + 20, h - 240, 135, 24),
+            rect(RAIL + 20, h - 276, 135, 24),
             LINE_TEXT,
         );
         for (i, status) in ITEMS.into_iter().enumerate() {

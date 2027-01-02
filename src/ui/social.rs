@@ -495,7 +495,7 @@ impl Ui {
             dc,
             f.small,
             MUTED,
-            &format!("ÇEVRİMİÇİ — {}", s.members.len()),
+            &format!("ÇEVRİMİÇİ — {}", s.online_count()),
             rect(x - 134, 0, 120, HEADER),
             DT_RIGHT | LINE_TEXT,
         );
@@ -516,6 +516,7 @@ impl Ui {
                 panel(dc, rect(x + 20, top + 20, 14, 14), PANEL, 7);
                 panel(dc, rect(x + 23, top + 23, 8, 8), m.presence.color(), 4);
                 let detail = match m.path {
+                    _ if m.presence==crate::wire::Presence::Offline=>m.presence.label(),
                     Some(VoicePath::Direct) => "P2P · Doğrudan",
                     Some(VoicePath::Turn) => "TURN · Sunucu",
                     Some(VoicePath::Server) => "WSS · Sunucu",

@@ -13,18 +13,17 @@ pub(super) const TINT: [u32; 7] = [
     rgb(0xff847d),
     rgb(0x67ede6),
 ];
-const TABS: [&str; 11] = [
+const TABS: [&str; 10] = [
     "Kahraman",
     "Yetenekler",
     "Bölgeler",
     "Envanter",
     "Sandıklar",
-    "Yoldaş",
+    "Ayarlar",
     "Lonca",
     "Lonca kasası",
     "Sıralama",
     "Yaratıklar",
-    "Ayarlar",
 ];
 const ROLES: [&str; 4] = [
     "Ön safta hasarı üstlenir ve takımı korur.",
@@ -554,13 +553,13 @@ impl View {
                 (6, "\u{e716}"),
                 (7, "\u{e8b7}"),
                 (8, "\u{e9d9}"),
-                (10, "\u{e713}"),
+                (5, "\u{e713}"),
             ];
             let stride = (width - 36) / 6;
             for (k, (i, icon)) in tabs.into_iter().enumerate() {
                 let l = (width - 6 * stride) / 2 + k as i32 * stride;
                 let r = rect(l + 2, y + 5, stride - 4, footer - 15);
-                let selected = self.tab == i || i == 3 && matches!(self.tab, 0 | 2 | 4 | 5 | 9);
+                let selected = self.tab == i || i == 3 && matches!(self.tab, 0 | 2 | 4 | 9);
                 let hover = p.hot == Some(p.hits.len());
                 let color = if selected {
                     MINT
@@ -671,7 +670,7 @@ impl View {
                 rect(x, height - 43, w, 38),
             );
         }
-        if a.level == 0 && self.tab != 0 && self.tab != 9 && self.tab != 10 {
+        if a.level == 0 && self.tab != 0 && self.tab != 9 && self.tab != 5 {
             p.hint("Önce Kahraman sekmesinden bir sınıf seç.");
             return;
         }
@@ -739,7 +738,7 @@ impl View {
                 }
                 if height >= 570 {
                     let step = (ww - 12) / 2;
-                    for (j, i) in [4, 5, 2, 9].into_iter().enumerate() {
+                    for (j, i) in [4, 2, 9].into_iter().enumerate() {
                         p.button(
                             rect(
                                 l + (j as i32 % 2) * (step + 8),
@@ -952,33 +951,6 @@ impl View {
                     );
                 }
             }
-            5 => {
-                p.hint(&format!(
-                    "Evrim {} / 3    ·    {} XP    ·    Eşikler 100 ve 500 XP",
-                    a.evolution() + 1,
-                    a.pet_xp
-                ));
-                let start = p.pages(&mut self.page, PETS.len(), 6);
-                for (i, name) in PETS.iter().enumerate().skip(start).take(6) {
-                    let active = i == a.pet as usize;
-                    p.row(
-                        i - start,
-                        6,
-                        &format!("{name} · Sv. {}", a.pet_level(i as u8)),
-                        match i {
-                            0 | 1 => "Saldırı +2",
-                            5 => "Savunma +3",
-                            _ => "Av yoldaşı",
-                        },
-                        GOLD,
-                        Some((
-                            Hit::Send(Cmd::Pet(i as u8)),
-                            if active { "Seçili" } else { "Seç" },
-                        )),
-                        active,
-                    );
-                }
-            }
             6 => {
                 p.hint(if admin {
                     "Lonca yönetimi"
@@ -1056,7 +1028,7 @@ impl View {
                     );
                 }
             }
-            10 => {
+            5 => {
                 let cfg = settings::get();
                 for (i, (name, on)) in [
                     ("Sosyal animasyonlar", cfg.crew),
@@ -1098,7 +1070,7 @@ impl View {
                 p.label(
                     f.small,
                     MUTED,
-                    "Karakter boyutu · Otomatik seçim monitörün Windows ölçeğini izler.",
+                    "Karakter boyutu · Otomatik modda ekranlar arasında boyut korunur.",
                     rect(x, 328, w, 24),
                 );
                 let bw = (w - 30) / 7;
@@ -1498,9 +1470,9 @@ impl Ui {
             .iter()
             .filter_map(|(_, h)| if let Hit::Tab(n) = h { Some(*n) } else { None })
             .take(6)
-            .eq([3, 1, 6, 7, 8, 10]);
+            .eq([3, 1, 6, 7, 8, 5]);
         if std::env::var_os("SES_RENDER_PREFS").is_some() {
-            for (tab, path) in [(7, "vault"), (10, "settings")] {
+            for (tab, path) in [(7, "vault"), (5, "settings")] {
                 self.bag.borrow_mut().reset(tab);
                 valid &= self.paint_inventory();
                 if tab == 7 {
@@ -1513,7 +1485,7 @@ impl Ui {
                         .count()
                         == 29;
                 }
-                if tab == 10 {
+                if tab == 5 {
                     valid &= self
                         .bag
                         .borrow()
@@ -1601,7 +1573,7 @@ impl Ui {
                     std::slice::from_raw_parts(bits as *const u8, 800 * 514 * 4),
                 )?;
             }
-            if i == 10 {
+            if i == 5 {
                 for n in 0..6 {
                     valid &= v
                         .hits

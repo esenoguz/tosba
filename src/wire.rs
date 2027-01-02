@@ -264,6 +264,7 @@ pub enum Presence {
     Away,
     Busy,
     Gaming,
+    Offline,
 }
 pub const CONTROL_BATCH: usize = 32;
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

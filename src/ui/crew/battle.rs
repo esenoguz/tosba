@@ -37,7 +37,6 @@ pub(super) struct Layer {
     loot: Option<u8>,
     chest: Option<(u8, u8)>,
     gear: [Option<(u8, u8, u8)>; 15],
-    pet: Option<(u8, u8)>,
     friend: bool,
     effects: u16,
     bond: u8,
@@ -46,7 +45,6 @@ pub(super) struct Layer {
     transfer: Option<(u8, bool)>,
     victory: bool,
     earned: Option<u8>,
-    play: Option<(u8, bool, bool)>,
 }
 
 impl Crew {
@@ -264,7 +262,6 @@ impl Arena {
                 .as_ref()
                 .filter(|(name, _)| *name == a.name)
                 .map(|x| x.1),
-            pet: Some((f.pet, f.evolution)),
             gear: f.gear,
             revived: self.revived & (1 << i) != 0,
             loot: b.drops.iter().find(|d| d.0 == a.name).map(|d| d.1),
@@ -505,15 +502,26 @@ impl Layer {
             return true;
         }
         let mut pixels = [0; equipment::WIDTH * equipment::HEIGHT];
-        equipment::compose(&mut pixels, self.class, self.look, &self.gear, self.tick);
+        equipment::compose(
+            &mut pixels,
+            self.class,
+            self.look,
+            &self.gear,
+            self.tick
+                | if self.active && (2..=4).contains(&self.tick) {
+                    128
+                } else {
+                    0
+                },
+        );
         // Anchor the grounded foot, including boots and alternating strides.
         let raised = |i: usize| {
             self.walking && (35..60).contains(&i) && ((self.tick / 2 % 2 == 0) == (i < 48))
         };
-        let foot = (45..55)
+        let foot = (45..60)
             .rev()
             .find(|&y| (35..60).any(|i| !raised(i) && pixels[y * equipment::WIDTH + i] != 0))
-            .unwrap_or(53) as i32;
+            .unwrap_or(58) as i32;
         for (y, row) in pixels.chunks_exact(equipment::WIDTH).enumerate() {
             let (id, role, t) = self.action;
             let tiny = id == 16 && role == 0;
@@ -546,8 +554,8 @@ impl Layer {
                     };
                     let color = if self.talking
                         && self.tick % 3 != 0
-                        && (48..51).contains(&i)
-                        && (25..27).contains(&y)
+                        && (54..57).contains(&i)
+                        && (24..26).contains(&y)
                     {
                         0xff87263d
                     } else {
@@ -682,12 +690,9 @@ impl Layer {
             dir: if left { -1 } else { 1 },
         };
         let t = self.tick as i32;
-        if let Some((id, evo)) = self.pet {
-            self.draw_pet(&mut c, id, evo);
-            if self.active && self.health > 0 {
-                self.enchant(&mut c);
-                self.procs(&mut c);
-            }
+        if self.active && self.health > 0 {
+            self.enchant(&mut c);
+            self.procs(&mut c);
         }
         if self.active {
             c.bar(-16, -1, 32, self.health, self.max, MINT);
@@ -836,7 +841,6 @@ mod tests {
                         max_hp: 100,
                         skill: class,
                         damage: 34 + class as u32,
-                        pet: class * 2,
                         gear,
                         ..Default::default()
                     }

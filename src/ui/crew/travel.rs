@@ -49,11 +49,25 @@ impl Trip {
         if self.guest.is_none() {
             self.surface = None;
         }
-        screens
+        let (info, dpi) = screens
             .get(home)
             .and_then(|m| metrics(m.handle()))
             .or_else(|| metrics(MonitorFromWindow(owner, MONITOR_DEFAULTTONEAREST)))
-            .unwrap_or((MONITORINFO::default(), 96))
+            .unwrap_or((MONITORINFO::default(), 96));
+        // One pixel scale across the whole trip, even when Windows reports different DPIs.
+        let shared = if guest.is_some() {
+            screens
+                .iter()
+                .filter_map(|m| metrics(m.handle()))
+                .map(|(_, d)| d)
+                .fold(dpi, i32::max)
+        } else {
+            dpi
+        };
+        if let Some((_, scale)) = &mut self.guest {
+            *scale = shared;
+        }
+        (info, shared)
     }
     pub(super) unsafe fn route(
         &mut self,

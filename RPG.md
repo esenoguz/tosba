@@ -1,6 +1,6 @@
 # Tosba RPG
 
-Karakterin yoksa oturum açınca oluşturma ekranı otomatik açılır. Sınıfı, cinsiyeti ve stili seçip **Oluştur** düğmesine bas. Bu seçimler karakterin ömrü boyunca sabit kalır. Silmeyi onaylarsan seviye ve deneyim sıfırlanır, takılı parçalar çantaya döner. Eşyalar, altın, kristaller ve sandıklar yeni karaktere geçer. Warrior, Rogue, Mage ve Priest için birer karakter açabilirsin. Karakter değiştirince kendi seviyesi, XP’si, yetenekleri, çantası, ekipmanı, yoldaşları ve parası yüklenir. Mevcut kayıt aktif sınıfa aittir. Yeni sınıflar 1. seviyede başlar. Takas açıkken önce takası tamamla veya iptal et. Oturumun açıkken kahramanın görev çubuğunda dolaşır. Ses kanalına girersen arkadaşlarınla, çıkarsan tek başına avlanırsın. Özel mesajlara veya başka bir sunucunun sohbetine bakmak grup avını kesmez. Tek kişilik av loncaya deneyim kazandırmaz.
+Karakterin yoksa oturum açınca oluşturma ekranı otomatik açılır. Sınıfı, cinsiyeti ve stili seçip **Oluştur** düğmesine bas. Bu seçimler karakterin ömrü boyunca sabit kalır. Silmeyi onaylarsan seviye ve deneyim sıfırlanır, takılı parçalar çantaya döner. Eşyalar, altın, kristaller ve sandıklar yeni karaktere geçer. Warrior, Rogue, Mage ve Priest için birer karakter açabilirsin. Karakter değiştirince kendi seviyesi, XP’si, yetenekleri, çantası, ekipmanı ve parası yüklenir. Mevcut kayıt aktif sınıfa aittir. Yeni sınıflar 1. seviyede başlar. Takas açıkken önce takası tamamla veya iptal et. Oturumun açıkken kahramanın görev çubuğunda dolaşır. Ses kanalına girersen arkadaşlarınla, çıkarsan tek başına avlanırsın. Özel mesajlara veya başka bir sunucunun sohbetine bakmak grup avını kesmez. Tek kişilik av loncaya deneyim kazandırmaz.
 
 Görev çubuğundaki karakterine çift tıkla veya Windows bildirim alanındaki Tosba simgesine sağ tıklayıp **Envanter** seç. **RPG’yi kapat** ile bu cihazda avı ve sosyal animasyonları birlikte durdurabilirsin. **RPG’yi aç** önceki ayarları geri getirir.
 
@@ -14,7 +14,7 @@ Sunucuya girişte paraşüt, ayrılırken kapı animasyonu oynar. Ses kanalında
 
 Her yaratığın HP’si sabittir. Aynı seviyede orta ekipmanlı bir oyuncu için normal avın hedefi yaklaşık 60 saniye. Daha güçlü ekipman ve takım desteği avı hızlandırır. [100 seviye için ekipman, yaratık HP’si ve sınıf süreleri](DENGE.md).
 
-**Envanter penceresi → Ayarlar** bölümünden sosyal animasyonları ve bu cihazdaki otomatik avı bağımsız açıp kapatabilirsin. İkisi de başlangıçta açık. İkisini de kapatırsan karakterler görünmez. Aynı bölümde adları, üç saniyelik sohbet balonlarını, tam ekran görünürlüğünü ve gösterme kısayolunu ayarlayabilirsin. Otomatik boyut, karakterin bulunduğu monitörün Windows ölçeğini izler. İstersen %100, %125, %150, %175, %200 veya %250 seçebilirsin. Varsayılan kısayol **F8**. Bu kısayol yalnızca görünürlüğü değiştirir. **Avı durdur** hesap genelinde savaşı durdurur.
+**Envanter penceresi → Ayarlar** bölümünden sosyal animasyonları ve bu cihazdaki otomatik avı bağımsız açıp kapatabilirsin. İkisi de başlangıçta açık. İkisini de kapatırsan karakterler görünmez. Aynı bölümde adları, üç saniyelik sohbet balonlarını, tam ekran görünürlüğünü ve gösterme kısayolunu ayarlayabilirsin. Otomatik boyut, monitörler arasında gezerken en yüksek Windows ölçeğini tüm ekranlarda kullanır. Tek monitöre sabitlersen o monitörün ölçeği kullanılır. İstersen %100, %125, %150, %175, %200 veya %250 seçebilirsin. Varsayılan kısayol **F8**. Bu kısayol yalnızca görünürlüğü değiştirir. **Avı durdur** hesap genelinde savaşı durdurur.
 
 Ayarlar → Karakterim bölümündeki kişilik ve arkadaşlık geçmişi RPG kahramanının sosyal tepkilerini belirler. Sınıf seçmeden önce başlangıç görünümünü, sonrasında kahramanın kendi ekipmanını görürsün. Özel mesajların içeriği balonlarda gösterilmez.
 
@@ -35,13 +35,17 @@ Her on seviyede yeni bir bölge açılır. Üst sınır 100. Av sırası kanalda
 - **Yaratık en az üç seviye yüksekse** karakter önce ürküp geri çekilir, sonra uzaktan destek verir. Yaratığa yakın seviyede savaşçı kalmazsa av ödülsüz biter.
 - **Karakter en az üç seviye yüksekse** ilgilenmeden uzaklaşır. O savaştan XP veya ganimet kazanmaz.
 - Hasar veren her karakter kendi seviyesinin 8 fazlası kadar XP alır. Boss ödülü üç katıdır. Arkadaşlık bonusu yaklaşık %10 ekler. Örneğin 1. ve 60. seviyedeki iki karakter birlikte normal bir avı tamamlarsa sırasıyla 9 ve 68 XP alır.
-- Her altıncı karşılaşmada seçilen türün boss sürümü gelir. Yoldaşlar her 20 XP’de bir seviye kazanır ve 100 ile 500 XP’de evrim geçirir.
+- Her altıncı karşılaşmada seçilen türün boss sürümü gelir.
+
+## Klasik karakterler ve durumlar
+
+Dört sınıfta iki stil ve iki görünüm bulunur. Bekleme ve saldırı pozları ayrı çizimlerdir. Ekipman renkleri kostüm üzerine işlenir. Kanatlar, aura ve pelerin arkada çizilir.
+
+Sol alttan **Çevrimdışı** seçersen çevrimiçi sayısına dahil edilmezsin. Ses kanalında görünmeye, konuşmaya, yazışmaya ve avlanmaya devam edersin.
 
 ## Ortak av ve dünya bossu
 
-Her ses kanalının ayrı bir avı vardır. Her üç boss karşılaşmasından birinde bölgenin bossu dünya bossu olarak gelir. Bu düşmanın canı, aynı grup için normal bossun canından %50 daha fazladır. Dört turda bir tüm gruba saldırır. Zaferde her avcı normal ganimetin yanında iki mücevher ve bir kristal sandık alır. Kanalda etkin avcı kalmadığında karşılaşma sayacı sıfırlanır.
-
-Yoldaşlar ilk turdan başlayarak dört turda bir savaşa katılır. Ejderha yakar, kurt ek hasar verir, tilki bosslara daha güçlü vurur. Kedi sahibini, unicorn en yaralı kişiyi, civciv tüm ekibi iyileştirir. Tosba gruba kalkan verir. Hayalet sekiz turda bir sonraki saldırıdan kaçmanı sağlar.
+Her ses kanalının ayrı bir avı vardır. Her üç boss karşılaşmasından birinde bölgenin bossu dünya bossu olarak gelir. Bu düşmanın canı, aynı grup için normal bossun canından %50 daha fazladır. Dört turda bir tüm gruba saldırır. Zaferde ortak kutuya üç kristal ve ilave bir Kristal sandık konur. Kanalda etkin avcı kalmadığında karşılaşma sayacı sıfırlanır.
 
 ## Arkadaşlık bağı
 
@@ -80,12 +84,18 @@ Kutulardan ve sandıklardan +0 ile +9 arasında eşyalar çıkabilir. Daha yüks
 
 | Kaynak | Unique olasılığı | Ortalama sıklık |
 | --- | ---: | ---: |
-| Normal yaratıktan doğrudan | %0,01 | 10.000 avda 1 |
-| Boss veya dünya bossundan doğrudan | %0,05 | 2.000 avda 1 |
-| Kozmik dışındaki her sandık açılışı | %0,05 | 2.000 açılışta 1 |
+| Normal yaratıktan doğrudan | %0,00922 | 10.846 avda 1 |
+| Boss veya dünya bossundan doğrudan | %0,0461 | 2.169 avda 1 |
+| Kozmik dışındaki her sandık açılışı | %0,0461 | 2.169 açılışta 1 |
 | Kozmik sandık açılışı | %100 | Her açılışta |
 
-Normal yaratık %20 ihtimalle ekipman verir. Boss her zaman ekipman verir. Bu doğrudan ekipmanın nadirlik çekilişinde Unique ihtimali %0,05 olur. Ayrıca normal yaratık 1/12 ihtimalle, boss ise her seferinde bir sandık bırakır. Bu sandığın Kozmik olma ihtimali %0,05’tir. Dünya bossu bir Kristal sandık daha bırakır. Ganimet ortaktır ve bu oranlar oyuncu başına tekrarlanmaz. Her çekiliş bağımsızdır.
+Normal yaratık %20 ihtimalle ekipman verir. Boss her zaman ekipman verir. Bu doğrudan ekipmanın nadirlik çekilişinde Unique ihtimali %0,0461 olur. Ayrıca normal yaratık 1/12 ihtimalle, boss ise her seferinde bir sandık bırakır. Bu sandığın Kozmik olma ihtimali %0,0461’tir. Dünya bossu bir Kristal sandık daha bırakır. Ganimet ortaktır ve bu oranlar oyuncu başına tekrarlanmaz. Her çekiliş bağımsızdır.
+
+Temel çekilişte Common %58,51, Uncommon %23,05, Rare %11,064, Epic %4,61, Legendary %2,305, Mythic %0,4149 ve Unique %0,0461. Boss ve sandıkların asgari nadirlik düzeyleri bu tablonun üzerine uygulanır.
+
+Günde tek oturumda üç saat solo av, tam toplama ve tüm sandıkları açma varsayımıyla 20.000 yıllık simülasyonda yılda ortalama 15.516 normal av ve 2.920 boss görüldü. Bunların 730’u dünya bossuydu. p = 0,000461 için normal ve boss ekipmanları, ilave Kristal sandıklar ve üç başlangıç sandığı toplamda (15516/5 + 2920 + 730 + 3) × p Unique verir. Rastgele sandıklar (15516/12 + 2920) × (2p − p²) daha ekler. Toplam beklenti 6,998. Ortak avda tek kutunun ödülleri paylaşılır. Kişi başına garanti yoktur.
+
+Unique ortak kutuya düştüğünde veya kişisel sandıktan çıktığında o sunucuyu görüntüleyen ya da sesine bağlı olan herkese altı saniyelik havai fişekli duyuru gelir. Ortak kutuda kaynak, kişisel sandıkta açan kişinin adı gösterilir. Duyuru almak ganimet hakkı vermez.
 
 Unique eşya +3 ile +9 aralığında düşer. Unique çıktığında +9 olma ihtimali %0,1’dir.
 

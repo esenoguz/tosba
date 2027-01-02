@@ -73,98 +73,9 @@ impl Arena {
             a.x += (target - a.x).clamp(-24, 24) * progress / 4;
             p.dy -= i32::from(l.tick % 2) * 3;
         }
-        // Neighbouring pets on each flank toss the same ball back and forth.
-        if let Some(b) = &self.current
-            && let Some(i) = b.party.iter().position(|f| f.name == a.name)
-        {
-            let play = (time / 125 % 96) as u8;
-            if b.party.len() == 2 && play < 16 && b.party[1 - i].hp > 0 {
-                l.play = Some((play, i == 0, true));
-            }
-            if play < 16 && b.party.get(i ^ 2).is_some_and(|f| f.hp > 0) {
-                l.play = Some((play, i & 2 == 0, false));
-            }
-        }
     }
 }
-
 impl Layer {
-    pub(super) fn draw_pet(&self, c: &mut Canvas, id: u8, evo: u8) {
-        let t = i32::from(self.tick);
-        let mut x = -35;
-        let mut y = 48 - (t % 8 - 4).abs();
-        if let Some((age, near, opposite)) = self.play {
-            let k = i32::from(age) % 8;
-            x = if near && !opposite {
-                -37 - k.min(8 - k) * 2
-            } else {
-                36 + k.min(8 - k) * 2
-            };
-            y -= (4 - k).abs() * 2;
-            if opposite {
-                // Two fighters flank the same monster. Hand off at the edge
-                // of each sprite window without allocating a shared surface.
-                let progress = 8 - (8 - i32::from(age)).abs();
-                if near == (progress < 4) {
-                    let step = progress.min(8 - progress);
-                    c.gem(39 + step * 13, 38 - step * (8 - step), 3, 0xf77275);
-                }
-            } else if near {
-                let progress = 8 - (8 - i32::from(age)).abs();
-                c.gem(
-                    -38 - progress * 4,
-                    40 - progress * (8 - progress),
-                    3,
-                    0xf77275,
-                );
-            }
-        } else if self.effects & (1 << 9) != 0 && t < 8 {
-            let k = 4 - (t - 4).abs();
-            x += k * 18;
-            y -= k * 4;
-            c.star(x - 9, y + 6, 4, GOLD);
-        }
-        let color = [
-            0x98df63, 0xaabdd5, 0xffb6b0, 0xff8536, 0x90fcff, 0x31bf94, 0xff94e0, 0xffcf38,
-        ][id.min(7) as usize];
-        let rows: &[&str] = match id {
-            0 => &[
-                ".#..#..", "#o##o#.", "#oooo#.", "#*o*o##", "#ooooo#", ".#++##.",
-            ],
-            1 => &[
-                ".#...#.", "#o###o#", "#ooooo#", "#o#o#o#", "#-***-#", ".##x##.",
-            ],
-            2 => &[
-                ".#...#.", "#o###o#", "#ooooo#", "*o#o#o*", "*ooxoo*", ".#####.",
-            ],
-            3 => &[
-                "#.....#", "#o###o#", ".#ooo#.", ".#o#o#.", ".#***#.", "..###..",
-            ],
-            4 => &[
-                "..###..", ".#ooo#.", "#ooooo#", "#o#o#o#", "#ooooo#", "#o#o#o#",
-            ],
-            5 => &[
-                "....##.", "..##oo#", ".#--o##", "#-o-o+#", "#++++#.", ".#..#..",
-            ],
-            6 => &[
-                "....+..", ".#o+##.", ".#oooo#", "#ooo*o#", "##o#oo#", ".#+.##.",
-            ],
-            _ => &[
-                "..xx...", ".####..", "#oooo#.", "#o#o#+#", "#oooo#.", ".#++#..",
-            ],
-        };
-        c.sprite(rows, x, y, 2, color);
-        if evo > 0 {
-            c.star(x - 8, y, 2 + i32::from(evo.min(4)), GOLD);
-        }
-        if evo >= 2 {
-            c.sprite(&["+.+.+", "+++++"], x, y - 5, 1, GOLD);
-        }
-        if self.friend {
-            c.sprite(&["xx.xx", "xxxxx", ".xxx.", "..x.."], x, y - 14, 2, 0);
-        }
-    }
-    // Upgrade effects follow the main hand; armour slots keep their own glints.
     pub(super) fn enchant(&self, c: &mut Canvas) {
         let t = i32::from(self.tick);
         for (slot, item) in self.gear.iter().enumerate() {
@@ -480,7 +391,7 @@ mod tests {
         };
         crew.arena.advance(1125);
         let before = pose(&crew.arena, 1125, 0, true).1.rpg;
-        assert!(before.play.is_some() && before.transfer.is_none());
+        assert!(before.transfer.is_none());
         crew.arena.advance(2250);
         let (x, p) = pose(&crew.arena, 2250, 0, true);
         let (y, q) = pose(&crew.arena, 2250, 1, false);

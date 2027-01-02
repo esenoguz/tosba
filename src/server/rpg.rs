@@ -63,7 +63,6 @@ fn bond_tier(score: u64) -> u8 {
 
 // Snapshot effect bits 0..7 follow UNIQUE. Higher bits are shared feedback.
 const COMBO: u16 = 1 << 8;
-const PET: u16 = 1 << 9;
 const PROTECTED: u16 = 1 << 10;
 const AURA: u16 = 1 << 11;
 const LINK_HEAL: u16 = 1 << 12;
@@ -112,7 +111,6 @@ fn restore(f: &mut Fighter, amount: u32) {
 fn advance(h: &mut Hero, boss: bool, friend: bool) {
     h.kills = h.kills.saturating_add(1);
     h.bosses = h.bosses.saturating_add(u32::from(boss));
-    h.pet_xp = h.pet_xp.saturating_add(if boss { 5 } else { 1 });
     let xp = (8 + h.level.min(100)) * if boss { 3 } else { 1 };
     h.xp =
         h.xp.saturating_add(xp + if friend { xp.div_ceil(10) } else { 0 });
@@ -188,8 +186,6 @@ fn fighter(seat: &Seat<'_>) -> Fighter {
         level: h.level,
         hp: h.hp.min(max_hp),
         max_hp,
-        pet: h.pet,
-        evolution: h.evolution(),
         skill: 255,
         friend: seat.bond > 0,
         partner: seat.partner,
@@ -383,20 +379,6 @@ impl Arena {
             }
             if party[i].effects & COMBO != 0 {
                 percent += 25;
-            }
-            if self.turn % 4 == 1 {
-                let evo = u32::from(party[i].evolution);
-                party[i].effects |= PET;
-                match h.pet {
-                    0 => state.dot = state.dot.max(2 + evo as u8),
-                    1 => percent += 25 + 10 * evo,
-                    2 => restore(&mut party[i], power / 3 + 2 * evo),
-                    3 => percent += (if self.wave == 6 { 45 } else { 20 }) + 10 * evo,
-                    4 => state.evade |= self.turn % 8 == 1,
-                    5 => self.guard = self.guard.max(2 + evo as u8),
-                    6 => priest(&mut party, 0, power / 2 + 2 * evo),
-                    _ => priest(&mut party, 1, power / 3 + 2 * evo),
-                }
             }
             let roll = rand::random::<u32>();
             let mut crit = roll % 100 < if h.class == 1 { 19 } else { 8 };
@@ -671,9 +653,31 @@ pub(super) fn tick_at(room: &mut Room, now: u64) -> Result<()> {
             }
         }
         if let Some(tx) = victory {
-            economy::reward(&tx, &arena.hitters, arena.bonus, &b)?;
+            let unique = economy::reward(&tx, &arena.hitters, arena.bonus, &b)?;
             tx.commit()?;
             let hitters = std::mem::take(&mut arena.hitters);
+            if let Some(it) = unique {
+                let space = if key.0 == 0 {
+                    room.members[&seats[0]].space
+                } else {
+                    key.0
+                };
+                let source = if b.world_boss {
+                    "Dünya bossu"
+                } else if b.boss {
+                    "Boss"
+                } else {
+                    "Av"
+                };
+                economy::announce(
+                    room,
+                    space,
+                    format!("{source} · Ganimet kutusu"),
+                    &it,
+                    0,
+                    b.at,
+                );
+            }
             if key.0 != 0 {
                 economy::guild_xp(room, key.0, b.boss, hitters.len() as u32)?;
             }
@@ -792,13 +796,6 @@ mod tests {
         use crate::game::Item;
         let mut h = Hero::new(class);
         h.level = level;
-        h.pet_xp = if level >= 45 {
-            500
-        } else if level >= 14 {
-            100
-        } else {
-            0
-        };
         // Start with weapon + chest. Fill armour first, then accessories.
         let order = [5, 1, 4, 0, 2, 3, 6, 7, 9, 10, 12, 11, 8, 13, 14];
         let pieces = match level {
@@ -883,14 +880,13 @@ mod tests {
             let hp = MOB_HP[level as usize - 1];
             write!(
                 file,
-                "{level},{},{},{},{},{},{},{},{},{}",
+                "{level},{},{},{},{},{},{},{},{}",
                 h.items.len(),
                 h.items[0].rarity,
                 h.items[0].plus,
                 h.items[0].power(),
                 h.attack(),
                 h.defense(),
-                h.evolution(),
                 hp[0],
                 hp[1]
             )
@@ -949,7 +945,7 @@ mod tests {
                     assert!(turn < 260);
                 }
             }
-            assert_eq!((h.kills, h.bosses, h.level, h.pet_xp), (6, 1, 2, 10));
+            assert_eq!((h.kills, h.bosses, h.level), (6, 1, 2));
         }
     }
 
@@ -1091,7 +1087,7 @@ mod tests {
     }
 
     #[test]
-    fn companion_and_unique_effects_are_in_the_snapshot() {
+    fn unique_effects_are_in_the_snapshot() {
         let mut h = Hero::new(0);
         for kind in [0, 1, 3, 5, 7] {
             h.items.push(crate::game::Item {
@@ -1104,7 +1100,7 @@ mod tests {
         }
         let mut arena = Arena::default();
         let first = arena.round(&[seat(1, &h)], 9);
-        let expected = PET | 1 | (1 << 3) | (1 << 7);
+        let expected = 1 | (1 << 3) | (1 << 7);
         assert_eq!(first.party[0].effects, expected);
         assert_eq!(arena.round(&[seat(1, &h)], 9).party[0].effects, 1);
         arena.hp = 1;

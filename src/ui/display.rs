@@ -4,7 +4,7 @@ fn fitted_dpi(work: RECT, dpi: i32) -> i32 {
         .min((work.bottom - work.top) * 96 / 540)
         .max(1)
 }
-unsafe fn metrics(m: HMONITOR) -> (RECT, i32) {
+pub(super) unsafe fn metrics(m: HMONITOR) -> (RECT, i32) {
     let mut info = MONITORINFO {
         cbSize: size_of::<MONITORINFO>() as u32,
         ..Default::default()

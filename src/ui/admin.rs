@@ -390,9 +390,9 @@ impl Panel {
                     rect(x, y + 346, b, 23),
                 );
                 let detail = if manages(s) {
-                    format!("{} üye   •   {} çevrimiçi", s.admin.len(), s.members.len())
+                    format!("{} üye   •   {} çevrimiçi", s.admin.len(), s.online_count())
                 } else {
-                    format!("{} çevrimiçi", s.members.len())
+                    format!("{} çevrimiçi", s.online_count())
                 };
                 label(f.strong, TEXT, &detail, rect(x, y + 369, b, 26));
             }
@@ -490,7 +490,7 @@ impl Panel {
             }
             for (i, (name, role)) in s.admin.iter().skip(first).take(l.rows).enumerate() {
                 let top = y + 107 + i as i32 * ROW;
-                let online = s.members.iter().any(|m| &m.name == name);
+                let online = s.members.iter().any(|m| &m.name == name && m.presence != crate::wire::Presence::Offline);
                 avatar(dc, f, name, x + 1, top + 8, 34);
                 panel(dc, rect(x + 23, top + 30, 14, 14), BG, 7);
                 panel(

@@ -1,5 +1,5 @@
 //! Shared paper doll for the desktop, character sheet, bag and vault.
-//! The atlas stores the 16 bodies followed by 17 families x 11 levels x
+//! The atlas stores 16 classic portraits and 16 matching attacks followed by 17 families x 11 levels x
 //! (wearable, inventory icon). Six bytes per entry: LE offset, width, height.
 pub(crate) type Gear = [Option<(u8, u8, u8)>; 15];
 static ATLAS: &[u8] = include_bytes!("../../equipment.bgra");
@@ -10,7 +10,6 @@ pub type Frame = [u32; WIDTH * HEIGHT];
 #[derive(Clone, Copy)]
 struct Sprite {
     tint: Option<usize>,
-    id: usize,
     w: usize,
     h: usize,
     p: &'static [u8],
@@ -20,7 +19,6 @@ fn tile(id: usize) -> Sprite {
     let start = u32::from_le_bytes(header[..4].try_into().unwrap()) as usize;
     let (w, h) = (header[4] as usize, header[5] as usize);
     Sprite {
-        id,
         tint: None,
         w,
         h,
@@ -33,7 +31,7 @@ fn item(class: u8, slot: usize, level: u8, icon: bool) -> Sprite {
         6 if class == 1 => 14,
         _ => [0, 1, 5, 6, 7, 13, 2, 4, 3, 9, 10, 10, 11, 8, 12][slot],
     };
-    tile(16 + 2 * (family * 11 + level.min(10) as usize) + icon as usize)
+    tile(32 + 2 * (family * 11 + level.min(10) as usize) + icon as usize)
 }
 // A single, lazily computed silhouette per atlas entry. Cut at the first
 // grass row of each column, keeping boot tips and paws at different heights.
@@ -113,7 +111,6 @@ fn dye(p: u32, tint: Option<usize>) -> u32 {
 }
 impl Sprite {
     fn blit(&self, dst: &mut Frame, center: i32, y: i32, flip: bool) {
-        let body = self.id < 16;
         let left = WIDTH as i32 / 2 + center - self.w as i32 / 2;
         for (j, row) in self.p.chunks_exact(self.w * 4).enumerate() {
             let yy = y + j as i32;
@@ -122,16 +119,6 @@ impl Sprite {
             }
             let line = &mut dst[yy as usize * WIDTH..][..WIDTH];
             for (i, px) in row.chunks_exact(4).enumerate() {
-                if body && j >= 39 {
-                    let (b, g, r) = (px[0] as u32, px[1] as u32, px[2] as u32);
-                    let dx = i as i32 - self.w as i32 / 2;
-                    if j >= 54
-                        || (j >= 45 && !(-10..=16).contains(&dx))
-                        || (g * 10 > r * 9 && g * 10 > b * 14)
-                    {
-                        continue;
-                    }
-                }
                 if px[3] == 0 {
                     continue;
                 }
@@ -164,7 +151,8 @@ pub fn icon(class: u8, slot: u8, level: u8, kind: u8, bg: u32) -> [u32; 1024] {
 
 pub fn compose(dst: &mut Frame, class: u8, look: u8, gear: &Gear, tick: u8) {
     let class = class.min(3);
-    let body = tile((look & 3) as usize * 4 + class as usize);
+    let attack = tick & 128 != 0;
+    let body = tile((look & 3) as usize * 4 + class as usize + 16 * usize::from(attack));
     // Anchors are relative to the center of the boots, independent of gear.
     let get = |slot: usize| {
         gear[slot].map(|(_, level, kind)| {
@@ -183,7 +171,12 @@ pub fn compose(dst: &mut Frame, class: u8, look: u8, gear: &Gear, tick: u8) {
     if let Some(c) = get(7) {
         c.blit(dst, -(c.w as i32) / 2, 28, false)
     }
-    body.blit(dst, -3, 0, false);
+    // Preserve the original face, silhouette and held weapons. Use the
+    // wearable sprites as material masks within the pre-drawn costume.
+    body.blit(dst, 0, 0, false);
+    let mut mask = [0; WIDTH * HEIGHT];
+    let target = dst;
+    let dst = &mut mask;
     if let Some(p) = get(3) {
         p.blit(dst, 0, 38, false)
     }
@@ -206,7 +199,7 @@ pub fn compose(dst: &mut Frame, class: u8, look: u8, gear: &Gear, tick: u8) {
     if let Some(t) = get(13) {
         t.blit(dst, 4, 39, false)
     }
-    let strike = matches!(tick, 2..=3) as i32;
+    let strike = i32::from(attack);
     if let Some(w) = get(5) {
         let x = 8 + w.w as i32 * 35 / 100;
         w.blit(dst, x + strike, 41 - w.h as i32 * 84 / 100 - strike, false)
@@ -228,6 +221,26 @@ pub fn compose(dst: &mut Frame, class: u8, look: u8, gear: &Gear, tick: u8) {
     }
     if let Some(r) = get(11) {
         r.blit(dst, -11, 40, true)
+    }
+    for (j, row) in body.p.chunks_exact(body.w * 4).enumerate() {
+        for (i, px) in row.chunks_exact(4).enumerate() {
+            if px[3] == 0 {
+                continue;
+            }
+            let x = i + (WIDTH - body.w) / 2;
+            let k = j * WIDTH + x;
+            if mask[k] == 0 || (14..27).contains(&j) && (40..68).contains(&x) {
+                continue;
+            }
+            let p = target[k].to_le_bytes();
+            let m = mask[k].to_le_bytes();
+            if p[0].max(p[1]).max(p[2]) < 60 {
+                continue;
+            }
+            let mix = |v: u8, c: u8| ((u16::from(v) * 3 + u16::from(c)) / 4) as u8;
+            target[k] =
+                u32::from_le_bytes([mix(p[0], m[0]), mix(p[1], m[1]), mix(p[2], m[2]), 255]);
+        }
     }
 }
 
@@ -268,6 +281,20 @@ mod tests {
                 }
                 gear[slot] = None;
                 assert!(frame(class, 0, &gear) == original);
+            }
+        }
+    }
+    #[test]
+    fn classic_attacks_match_all_sixteen_looks() {
+        let mut poses = std::collections::HashSet::new();
+        for look in 0..4 {
+            for class in 0..4 {
+                for tick in [0, 128] {
+                    let mut pixels = [0; WIDTH * HEIGHT];
+                    compose(&mut pixels, class, look, &[None; 15], tick);
+                    assert!(poses.insert(fingerprint(&pixels)));
+                    assert!(pixels.iter().filter(|v| **v != 0).count() > 700);
+                }
             }
         }
     }

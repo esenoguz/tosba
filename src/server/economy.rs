@@ -197,15 +197,62 @@ fn levels_and_upgrade_floor() {
     assert!(!old.upgrade(99));
     assert_eq!(old.plus, 7);
 }
+// Preserve the relative weights above Common, including the Cosmic chest roll.
+const UNIQUE_PPM: u32 = 461;
+fn rarity_at(n: u32) -> u8 {
+    for (tier, factor) in [(6, 1), (5, 10), (4, 60), (3, 160), (2, 400), (1, 900)] {
+        if n < UNIQUE_PPM * factor {
+            return tier;
+        }
+    }
+    0
+}
 fn rarity() -> u8 {
-    match roll(10000) {
-        0..=4 => 6,
-        5..=49 => 5,
-        50..=299 => 4,
-        300..=799 => 3,
-        800..=1999 => 2,
-        2000..=4499 => 1,
-        _ => 0,
+    rarity_at(rand::random_range(0..1_000_000))
+}
+#[test]
+fn annual_unique_expectation_and_relative_weights() {
+    let mut counts = [0; 7];
+    for n in 0..1_000_000 {
+        counts[rarity_at(n) as usize] += 1;
+    }
+    assert_eq!(counts, [585100, 230500, 110640, 46100, 23050, 4149, 461]);
+    // 20,000 simulated years, daily 3h sessions. Cosmic or a second successful roll.
+    let p = counts[6] as f64 / 1e6;
+    let expected = (15516. / 5. + 2920. + 730. + 3.) * p + (15516. / 12. + 2920.) * p * (2. - p);
+    assert!((expected - 7.).abs() < 0.01);
+}
+pub(super) fn announce(r: &Room, space: i64, source: String, it: &Item, class: u8, at: u64) {
+    if it.rarity != 6 {
+        return;
+    }
+    let Ok(title) =
+        r.db.query_row("SELECT name FROM spaces WHERE id=?1", [space], |row| {
+            row.get::<_, String>(0)
+        })
+    else {
+        return;
+    };
+    let packet = json(&Reply::Battle(Battle {
+        at,
+        // Older viewers treat a chest-only frame as cosmetic, never as a combat reset.
+        chest: Some((String::new(), 6)),
+        unique: Some(UniqueDrop {
+            space: title,
+            source,
+            slot: it.slot,
+            kind: it.kind,
+            plus: it.plus,
+            class,
+        }),
+        ..Default::default()
+    }));
+    for l in r
+        .members
+        .values()
+        .filter(|l| l.space == space || l.media_space() == space)
+    {
+        let _ = l.control.try_send(packet.clone());
     }
 }
 pub(super) fn guild_xp(r: &Room, space: i64, boss: bool, size: u32) -> Result<()> {
@@ -243,9 +290,9 @@ pub(super) fn reward(
     hitters: &[(String, u8)],
     bonus: bool,
     b: &Battle,
-) -> Result<()> {
+) -> Result<Option<Item>> {
     if hitters.is_empty() {
-        return Ok(());
+        return Ok(None);
     }
     let gold = (b.area as u32 + 1) * if b.boss { 45 } else { 5 };
     let mut items = vec![Some(Loot::Gold(if bonus { gold * 2 } else { gold }))];
@@ -279,7 +326,10 @@ pub(super) fn reward(
             (id, name, class),
         )?;
     }
-    Ok(())
+    Ok(items.into_iter().find_map(|loot| match loot {
+        Some(Loot::Gear(it)) if it.rarity == 6 => Some(it),
+        _ => None,
+    }))
 }
 fn collect(
     db: &Connection,
@@ -543,6 +593,7 @@ fn apply(r: &mut Room, id: u8, cmd: Cmd) -> Result<String> {
     let mut msg = String::new();
     let mut notify = Vec::new();
     let mut chest = None;
+    let mut unique = None;
     let mut rival = None;
     let group = matches!(
         cmd,
@@ -646,7 +697,6 @@ fn apply(r: &mut Room, id: u8, cmd: Cmd) -> Result<String> {
         Cmd::Skill(v) if v == 255 || v <= h.highest_skill() => h.skill = v,
         Cmd::Area(a) if h.can_hunt_in(a) => h.area = a,
         Cmd::Enable(v) => h.enabled = v,
-        Cmd::Pet(v) if v < 8 => h.choose_pet(v),
         Cmd::MoveItem(k, cell) => {
             ensure!((cell as usize) < CAPACITY, "Geçersiz çanta gözü");
             let i = index(&h, k)?;
@@ -723,6 +773,9 @@ fn apply(r: &mut Room, id: u8, cmd: Cmd) -> Result<String> {
             h.opened += 1;
             let x = rolled_item(&name, v.max(rarity()));
             chest = Some(x.rarity);
+            if x.rarity == 6 {
+                unique = Some((x.clone(), h.class));
+            }
             h.items.push(x);
         }
         _ if group => {
@@ -781,6 +834,9 @@ fn apply(r: &mut Room, id: u8, cmd: Cmd) -> Result<String> {
     r.members.get_mut(&id).unwrap().hero = Some(h);
     let l = &r.members[&id];
     let at = crew_ms() + 150;
+    if let Some((it, class)) = unique {
+        announce(r, space, format!("{name} · Sandık"), &it, class, at);
+    }
     for (&k, other) in &r.members {
         if id != k && !notify.is_empty() && notify.contains(&other.user.name.to_lowercase()) {
             push(r, k, "Ortak ganimet güncellendi.");

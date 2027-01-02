@@ -22,9 +22,6 @@ pub struct Hero {
     pub bosses: u32,
     pub deaths: u32,
     pub area: u8,
-    pub pet: u8,
-    pub pet_xp: u32,
-    pub resting_xp: [u32; 8],
     pub chests: [u32; 7],
     pub items: Vec<Item>,
     pub hp: u32,
@@ -99,7 +96,6 @@ pub enum Cmd {
     Look(u8),
     Enable(bool),
     Area(u8),
-    Pet(u8),
     Skill(u8),
     Equip(u64),
     MoveItem(u64, u8),
@@ -131,8 +127,6 @@ pub struct Fighter {
     pub heal: u32,
     pub skill: u8,
     pub crit: bool,
-    pub pet: u8,
-    pub evolution: u8,
     pub gear: [Option<(u8, u8, u8)>; 15],
     pub friend: bool,
     #[serde(default)]
@@ -143,7 +137,18 @@ pub struct Fighter {
     pub effects: u16,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
+pub struct UniqueDrop {
+    pub space: String,
+    pub source: String,
+    pub slot: u8,
+    pub kind: u8,
+    pub plus: u8,
+    pub class: u8,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
 pub struct Battle {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unique: Option<UniqueDrop>,
     #[serde(default)]
     pub spectators: Vec<Fighter>,
     #[serde(default)]
@@ -182,9 +187,6 @@ pub const AREAS: [&str; 10] = [
     "Kadim Dünya",
     "Lanetli Hisar",
     "Tanrılar Diyarı",
-];
-pub const PETS: [&str; 8] = [
-    "Ejderha", "Kurt", "Kedi", "Tilki", "Hayalet", "Tosba", "Unicorn", "Civciv",
 ];
 pub const SLOTS: [&str; 15] = [
     "Kask",
@@ -393,7 +395,6 @@ impl Hero {
             }))
         } else {
             3 + self.level
-                + u32::from(self.pet == 5) * 3
                 + self
                     .items
                     .iter()
@@ -482,8 +483,6 @@ impl Hero {
                     }
                 })
                 .sum::<u32>()
-            + self.evolution() as u32 * 3
-            + u32::from(self.pet <= 1) * 2
     }
     pub fn defense(&self) -> u32 {
         3 + self.level
@@ -494,32 +493,9 @@ impl Hero {
                 .map(Item::power)
                 .sum::<u32>()
                 / 2
-            + u32::from(self.pet == 5) * 3
     }
     pub fn max_hp(&self) -> u32 {
         110 + self.level * 12 + if self.class == 0 { 35 } else { 0 } + self.defense() * 2
-    }
-    pub fn pet_level(&self, pet: u8) -> u32 {
-        let xp = if pet == self.pet {
-            self.pet_xp
-        } else {
-            self.resting_xp[usize::from(pet.min(7))]
-        };
-        (1 + xp / 20).min(100)
-    }
-    pub fn choose_pet(&mut self, pet: u8) {
-        if pet != self.pet && pet < 8 {
-            self.resting_xp[usize::from(self.pet.min(7))] = self.pet_xp;
-            self.pet_xp = self.resting_xp[usize::from(pet)];
-            self.pet = pet;
-        }
-    }
-    pub fn evolution(&self) -> u8 {
-        match self.pet_xp {
-            0..=99 => 0,
-            100..=499 => 1,
-            _ => 2,
-        }
     }
     pub fn highest_skill(&self) -> u8 {
         LEVELS
@@ -539,19 +515,6 @@ impl Hero {
 #[cfg(test)]
 mod progression_tests {
     use super::*;
-    #[test]
-    fn pet_experience_survives_switch_and_reload() {
-        let mut hero = Hero::new(0);
-        hero.pet_xp = 500;
-        hero.choose_pet(1);
-        assert_eq!(hero.evolution(), 0);
-        hero.pet_xp = 105;
-        let mut hero: Hero = serde_json::from_slice(&serde_json::to_vec(&hero).unwrap()).unwrap();
-        hero.choose_pet(0);
-        assert_eq!((hero.evolution(), hero.pet_level(1)), (2, 6));
-        hero.choose_pet(1);
-        assert_eq!(hero.pet_xp, 105);
-    }
     #[test]
     fn chosen_gallery_roster() {
         let mut expected = [

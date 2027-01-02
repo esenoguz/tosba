@@ -6,6 +6,7 @@ mod equipment;
 mod motion;
 mod stage;
 mod travel;
+pub(super) mod unique;
 use motion::Fx;
 use settings::Settings;
 use std::time::{Duration, Instant};
@@ -126,6 +127,7 @@ impl Visibility {
     }
 }
 struct Actor {
+    unique: Option<crate::game::UniqueDrop>,
     name: String,
     local: bool,
     skin: usize,
@@ -187,6 +189,7 @@ impl Actor {
             bubble: None,
             excluded: false,
             previous: None,
+            unique: None,
             loot: None,
             contents: None,
         }
@@ -467,6 +470,10 @@ impl Surface {
         }
     }
     unsafe fn paint(&mut self, a: &Actor, mut p: Paint) {
+        if let Some(drop) = &a.unique {
+            self.unique_card(drop, p.phase);
+            return;
+        }
         if let Some((_, count)) = a.loot {
             self.paint_loot(if a.contents.is_some() { 1 } else { count }, p.phase);
             if p.phase >= 5

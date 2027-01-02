@@ -740,6 +740,38 @@ mod tests {
     }
 
     #[test]
+    fn offline_status_keeps_voice_connected() -> Result<()> {
+        let (mut room, mut rx) = fixture()?;
+        room.handle(0, Request::Voice(true))?;
+        room.handle(1, Request::Voice(true))?;
+        rx[1].drain();
+        room.handle(0, Request::SetPresence(Presence::Offline))?;
+        assert!(rx[1].drain().iter().any(|m|matches!(m,Reply::Users(users) if users.iter().any(|u|u.name=="User0"&&u.voice&&u.presence==Presence::Offline))));
+        room.handle(0, Request::SetPresence(Presence::Online))?;
+        assert!(room.members[&0].user.voice);
+        Ok(())
+    }
+    #[test]
+    fn unique_broadcast_is_scoped_and_only_after_opening_once() -> Result<()> {
+        use crate::game::Cmd;
+        let (mut r, mut rx) = fixture()?;
+        r.handle(2, Request::CreateSpace("Elsewhere".into()))?;
+        r.handle(0, Request::Game(Cmd::Sync))?;
+        r.handle(0, Request::Game(Cmd::Class(0)))?;
+        r.members.get_mut(&0).unwrap().hero.as_mut().unwrap().chests[6] = 1;
+        for x in &mut rx {
+            x.drain();
+        }
+        let count = |x: &mut Receiver| {
+            x.drain().iter().filter(|m|matches!(m,Reply::Battle(b) if b.unique.as_ref().is_some_and(|d|d.source.contains("User0")&&d.plus>=3))).count()
+        };
+        r.handle(0, Request::Game(Cmd::Open(6)))?;
+        assert_eq!(rx.iter_mut().map(count).collect::<Vec<_>>(), [1, 1, 0]);
+        r.handle(0, Request::Game(Cmd::Open(6)))?;
+        assert_eq!(rx.iter_mut().map(count).sum::<usize>(), 0);
+        Ok(())
+    }
+    #[test]
     fn transitions_belong_to_server_not_voice() -> Result<()> {
         use crate::game::Cmd;
         let (mut room, mut rx) = fixture()?;

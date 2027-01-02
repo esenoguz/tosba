@@ -288,6 +288,9 @@ struct State {
 }
 
 impl State {
+    fn online_count(&self) -> usize {
+        self.members.iter().filter(|m| m.presence != crate::wire::Presence::Offline).count()
+    }
     fn manages(&self) -> bool {
         matches!(self.role, Role::Owner | Role::Admin)
     }
@@ -350,6 +353,7 @@ struct Ui {
     bag:RefCell<adventure::View>,bag_hwnd:Cell<HWND>,bag_dpi:Cell<i32>,
     picker: RefCell<Option<picker::Picker>>,
     crew: RefCell<crew::Crew>,
+    announcements: RefCell<crew::unique::Announcements>,
     overlay: RefCell<overlay::Overlay>,
     space_dialog: Cell<Option<spaces::Dialog>>,
     rail_hover: Cell<i64>,
@@ -927,6 +931,7 @@ impl Ui {
                 }
                 Event::Disconnected(reason) => {
                     self.close_inventory();
+                    self.announcements.replace(Default::default());
                     self.adventure.replace(Default::default());
                     self.crew.borrow_mut().reset();
                     self.space_dialog.set(None);
@@ -958,7 +963,7 @@ impl Ui {
                     if !self.bag_hwnd.get().is_null() || (!settings::get().crew && !settings::get().rpg) { view.open = false; }
                     creation |= !was_open && view.open;
                 }
-                Event::Battle(b) => self.crew.borrow_mut().battle(b),
+                Event::Battle(mut b) => if let Some(drop)=b.unique.take(){self.announcements.borrow_mut().push(&self.crew.borrow(),b.at,drop);}else{self.crew.borrow_mut().battle(b)},
                 Event::Scene(scene) => self.crew.borrow_mut().cue(scene),
                 Event::Expression { name, at, level } => {
                     self.crew.borrow_mut().expression(name, at, level)
@@ -1970,6 +1975,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             ui.crew
                 .borrow_mut()
                 .update(hwnd, state.media(), state.me.as_deref(), &cfg);
+            ui.announcements.borrow_mut().tick(hwnd,state.media().iter().any(|m|m.sharing && Some(m.name.as_str())==state.me.as_deref()));
             ui.crew.borrow_mut().draw_ground(ui.adventure.borrow().ground());
             ui.overlay
                 .borrow_mut()
@@ -2186,6 +2192,7 @@ pub fn run(bridge: Bridge) -> Result<()> {
             bag:RefCell::default(),bag_hwnd:Cell::new(null_mut()),bag_dpi:Cell::new(96),
             picker: RefCell::default(),
             crew: RefCell::default(),
+            announcements: RefCell::default(),
             overlay: RefCell::new(overlay::Overlay::new()),
             space_dialog: Cell::new(None),
             rail_hover: Cell::new(-1),
