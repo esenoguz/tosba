@@ -1,5 +1,5 @@
 use crate::wire::*;
-use anyhow::{Result, ensure};
+use anyhow::{Context,Result, ensure};
 use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier, password_hash::SaltString};
 use futures_util::{SinkExt, StreamExt};
 use rusqlite::{Connection, OptionalExtension};
@@ -900,7 +900,7 @@ fn join(
         name,
         password,
         register,
-        rename,
+        rename,..
     } = req
     else {
         anyhow::bail!("Giriş gerekli.")
@@ -1070,6 +1070,25 @@ fn join(
     })
 }
 
+fn update_required(version:&str,latest:&str)->Result<bool>{
+    fn number(value:&str)->Result<[u32;3]>{
+        let mut it=value.split('.');
+        let mut out=[0;3];
+        for v in &mut out{*v=it.next().context("Sürüm eksik")?.parse()?;}
+        ensure!(it.next().is_none());Ok(out)
+    }
+    // Legacy clients first learn of updates after login.
+    let current=if version.is_empty(){"0.14.4"}else{version};
+    Ok(number(current)?<number(latest)?)
+}
+#[test]
+fn enforce_login_version(){
+    assert!(update_required("0.14.9","0.14.10").unwrap());
+    assert!(!update_required("0.14.10","0.14.9").unwrap());
+    assert!(!update_required("0.14.5","0.14.5").unwrap());
+    assert!(update_required("","0.14.5").unwrap());
+    assert!(update_required("bad","0.14.5").is_err());
+}
 async fn serve(stream: TcpStream, tls: TlsAcceptor, shared: Shared) -> Result<()> {
     stream.set_nodelay(true)?;
     let limit = Duration::from_secs(10);
@@ -1085,7 +1104,21 @@ async fn serve(stream: TcpStream, tls: TlsAcceptor, shared: Shared) -> Result<()
         .await?
         .ok_or_else(|| anyhow::anyhow!("EOF"))??;
     ensure!(hello.len() <= 4096, "Giriş sınırı");
-    let request = serde_json::from_str(hello.to_text()?)?;
+    let request:Request=serde_json::from_str(hello.to_text()?)?;
+    let manifest=std::fs::read_to_string("/var/lib/ses-updates/latest.json")?;
+    ensure!(manifest.len()<=4096);
+    if matches!(request,Request::CheckUpdate){
+        socket.send(json(&Reply::Update(manifest))).await?;
+        return Ok(());
+    }
+    if let Request::Account{version,..}=&request{
+        let data:serde_json::Value=serde_json::from_str(&manifest)?;
+        let latest=data["version"].as_str().context("Sürüm bilgisi eksik")?;
+        if update_required(version,latest)?{
+            socket.send(json(&Reply::Notice(format!("Tosba {latest} gerekli. Uygulamayı yeniden aç veya github.com/esenoguz/tosba/releases/latest adresinden indir.")))).await?;
+            return Ok(());
+        }
+    }
     let (control, mut commands) = mpsc::channel(160);
     let (audio, mut packets) = mpsc::channel(64);
     let (video, mut frames) = mpsc::channel(1);

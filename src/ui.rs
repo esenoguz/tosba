@@ -348,6 +348,7 @@ struct Ui {
     divider: Cell<Option<bool>>,
     region_fallback: bool,
     adventure: RefCell<adventure::View>,
+    bag:RefCell<adventure::View>,bag_hwnd:Cell<HWND>,bag_dpi:Cell<i32>,
     picker: RefCell<Option<picker::Picker>>,
     crew: RefCell<crew::Crew>,
     overlay: RefCell<overlay::Overlay>,
@@ -775,6 +776,7 @@ impl Ui {
         let mut changed = false;
         let mut buttons = false;
         let mut page = false;
+        let mut creation = false;
         let mut changed_space = false;
         let mut space_reply = false;
         let mut context = false;
@@ -926,6 +928,7 @@ impl Ui {
                     page = true;
                 }
                 Event::Disconnected(reason) => {
+                    self.close_inventory();
                     self.adventure.replace(Default::default());
                     self.crew.borrow_mut().reset();
                     self.space_dialog.set(None);
@@ -940,7 +943,14 @@ impl Ui {
                     break;
                 }
                 Event::Status(status) => state.status = status,
-                Event::Profile(profile) => self.adventure.borrow_mut().update(profile),
+                Event::Profile(profile) => {
+                    self.inventory_profile(&profile);
+                    let mut view = self.adventure.borrow_mut();
+                    let was_open = view.open;
+                    if profile.hero.level == 0 { state.welcome = None; }
+                    view.update(profile);
+                    creation |= !was_open && view.open;
+                }
                 Event::Battle(b) => self.crew.borrow_mut().battle(b),
                 Event::Scene(scene) => self.crew.borrow_mut().cue(scene),
                 Event::Expression { name, at, level } => {
@@ -1058,6 +1068,12 @@ impl Ui {
             if self.prefs.borrow().is_none() {
                 SetFocus(self.child(if connected { CHAT } else { PASSWORD }));
             }
+        }
+        if creation && connected {
+            self.presence_menu.set(false);
+            self.layout();
+            SetFocus(self.hwnd);
+            changed = true;
         }
         if page || buttons {
             let visible = self.state.borrow().own().is_some_and(|m| m.voice);
@@ -2020,6 +2036,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             return DefWindowProcW(hwnd, msg, wp, lp);
         }
         WM_DESTROY => {
+            ui.close_inventory();
             ui.stop_handoff();
             KillTimer(hwnd, 1);
             let _ = ui.bridge.actions.send(Action::Quit);
@@ -2035,7 +2052,10 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
 }
 
 unsafe fn dispatch(ui: &Ui, message: &MSG) -> bool {
-    if message.message==WM_LBUTTONDOWN{
+    if ui.inventory_dispatch(message){return true;}
+    if matches!(message.message,WM_LBUTTONDOWN|WM_LBUTTONDBLCLK){
+        let open=ui.crew.borrow_mut().hero_click(message.hwnd,message.message,std::time::Instant::now());
+        if open{ui.open_inventory(message.hwnd);return true;}
         let id=ui.crew.borrow().loot_click(message.hwnd);
         if let Some(id)=id{ui.open_loot(id);return true;}
     }
@@ -2177,6 +2197,7 @@ pub fn run(bridge: Bridge) -> Result<()> {
             region_fallback,
             divider: Cell::new(None),
             adventure: RefCell::default(),
+            bag:RefCell::default(),bag_hwnd:Cell::new(null_mut()),bag_dpi:Cell::new(96),
             picker: RefCell::default(),
             crew: RefCell::default(),
             overlay: RefCell::new(overlay::Overlay::new()),

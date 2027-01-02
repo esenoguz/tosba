@@ -17,7 +17,7 @@ pub(super) fn schema(db: &Connection) -> Result<()> {
     Ok(())
 }
 pub(super) fn save(db: &Connection, name: &str, h: &Hero) -> Result<()> {
-    if h.level > 0 {
+    if h.level > 0 || h.incarnation != 0 {
         db.execute(
             "INSERT OR REPLACE INTO game_heroes VALUES(?1,?2,?3,?4)",
             (
@@ -57,7 +57,7 @@ pub(super) fn push(room: &Room, id: u8, msg: &str) {
     let Some(h) = &l.hero else { return };
     let space = l.space;
     let ranks = || -> Result<Vec<(String, u32, u32)>> {
-        let mut stmt=room.db.prepare_cached("SELECT a.name,g.level,g.kills FROM game_heroes g JOIN accounts a ON a.name_key=g.name WHERE ?1=1 OR EXISTS(SELECT 1 FROM space_members m WHERE m.space_id=?1 AND m.name_key=g.name) ORDER BY g.level DESC,g.kills DESC,a.name LIMIT 10")?;
+        let mut stmt=room.db.prepare_cached("SELECT a.name,g.level,g.kills FROM game_heroes g JOIN accounts a ON a.name_key=g.name WHERE g.level>0 AND (?1=1 OR EXISTS(SELECT 1 FROM space_members m WHERE m.space_id=?1 AND m.name_key=g.name)) ORDER BY g.level DESC,g.kills DESC,a.name LIMIT 10")?;
         Ok(stmt
             .query_map([space], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
             .collect::<rusqlite::Result<_>>()?)
@@ -80,7 +80,11 @@ pub(super) fn push(room: &Room, id: u8, msg: &str) {
             }
         }
     }
-    let ground = ground(&room.db, &key, h.class).unwrap_or_default();
+    let ground = if h.level == 0 {
+        Vec::new()
+    } else {
+        ground(&room.db, &key, h.class).unwrap_or_default()
+    };
     let _ = l.send(Reply::Profile(Profile {
         ground,
         slots,
@@ -527,7 +531,7 @@ fn apply(r: &mut Room, id: u8, cmd: Cmd) -> Result<String> {
     }
     let mut h = l.hero.clone().context("Profil yükleniyor")?;
     ensure!(
-        h.level > 0 || matches!(cmd, Cmd::Class(_) | Cmd::Look(_)),
+        h.level > 0 || matches!(cmd, Cmd::Class(_) | Cmd::Look(_) | Cmd::Create(..)),
         "Önce sınıf seç"
     );
     let mut msg = String::new();
@@ -546,9 +550,37 @@ fn apply(r: &mut Room, id: u8, cmd: Cmd) -> Result<String> {
         return Ok("İptal edildi".into());
     }
     let tx = r.db.unchecked_transaction()?;
+    let creating = match &cmd {
+        Cmd::Create(_, n) => {
+            ensure!(*n < 4, "Geçersiz görünüm");
+            Some(*n)
+        }
+        _ => None,
+    };
     match cmd {
-        Cmd::Look(n) if n < 4 => h.look = n,
-        Cmd::Class(c) if c < 4 => {
+        Cmd::DeleteHero(c, token) => {
+            ensure!(h.class == c && token == h.incarnation, "Karakter değişti");
+            ensure!(l.deal.is_none(), "Önce takası tamamla veya iptal et");
+            for item in &mut h.items {
+                item.equipped = false;
+            }
+            h = Hero {
+                incarnation: rand::random::<u64>().max(1),
+                class: c,
+                items: h.items,
+                gold: h.gold,
+                gems: h.gems,
+                chests: h.chests,
+                ..Default::default()
+            };
+            msg = "Karakter silindi. Eşyaların yeni karakterin için saklandı.".into();
+        }
+        Cmd::Look(n) if n < 4 && h.level == 0 => h.look = n,
+        Cmd::Class(c) | Cmd::Create(c, _) if c < 4 => {
+            ensure!(
+                creating.is_none() || h.level == 0 || h.class != c,
+                "Bu sınıfta zaten bir karakterin var"
+            );
             if h.level == 0 || h.class != c {
                 ensure!(l.deal.is_none(), "Önce takası tamamla veya iptal et");
                 let key = name.to_lowercase();
@@ -564,6 +596,11 @@ fn apply(r: &mut Room, id: u8, cmd: Cmd) -> Result<String> {
                     )
                     .optional()?;
                 if let Some(raw) = raw {
+                    ensure!(creating.is_none(), "Bu sınıfta zaten bir karakterin var");
+                    ensure!(
+                        h.level > 0 || h.incarnation == 0,
+                        "Önce yeni karakterini oluştur"
+                    );
                     h = serde_json::from_str(&raw)?;
                     ensure!(h.class == c && h.level > 0, "Karakter kaydı geçersiz");
                     tx.execute(
@@ -571,17 +608,26 @@ fn apply(r: &mut Room, id: u8, cmd: Cmd) -> Result<String> {
                         (&key, c),
                     )?;
                 } else {
-                    h = Hero {
-                        look: h.look,
+                    let reset = h.level == 0 && h.incarnation != 0;
+                    let mut fresh = Hero {
+                        look: creating.unwrap_or(h.look),
                         ..Hero::new(c)
                     };
-                    for slot in [5, 1] {
-                        h.items.push(Item {
-                            slot,
-                            equipped: true,
-                            ..item(&name, 0)
-                        })
+                    if reset {
+                        fresh.items = h.items;
+                        fresh.gold = h.gold;
+                        fresh.gems = h.gems;
+                        fresh.chests = h.chests;
+                    } else {
+                        for slot in [5, 1] {
+                            fresh.items.push(Item {
+                                slot,
+                                equipped: true,
+                                ..item(&name, 0)
+                            });
+                        }
                     }
+                    h = fresh;
                     h.hp = h.max_hp();
                 }
                 h.enabled = enabled;

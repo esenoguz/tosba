@@ -105,6 +105,8 @@ pub enum Request {
     Photo(String),
     Skin(u8),
     Account {
+        #[serde(default)]
+        version:String,
         name: String,
         password: String,
         register: bool,

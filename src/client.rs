@@ -5,7 +5,7 @@ use crate::{
     screen, ui,
     wire::*,
 };
-use anyhow::{Result, anyhow, ensure};
+use anyhow::{Context,Result, anyhow, ensure};
 use futures_util::{SinkExt, StreamExt};
 use std::{
     collections::HashMap,
@@ -186,6 +186,16 @@ pub(crate) async fn secure() -> Result<TlsStream<TcpStream>> {
         .connect("ses.internal".try_into()?, stream)
         .await?;
     Ok(secure)
+}
+pub(crate) async fn check_update()->Result<String>{
+    let mut socket=connect().await?;
+    socket.send(json(&Request::CheckUpdate)).await?;
+    let msg=socket.next().await.context("Güncelleme bağlantısı kapandı")??;
+    ensure!(msg.len()<=16384,"Güncelleme yanıtı çok büyük");
+    match serde_json::from_str(msg.to_text()?)?{
+        Reply::Update(json)=>Ok(json),
+        _=>anyhow::bail!("Güncelleme bilgisi alınamadı"),
+    }
 }
 async fn connect() -> Result<Socket> {
     let secure = secure().await?;
@@ -1158,6 +1168,7 @@ pub(crate) fn test_prefix() -> String {
 #[cfg(test)]
 pub(crate) async fn register_test(name: &str) -> Result<LoggedIn> {
     authenticate(Request::Account {
+        version:env!("CARGO_PKG_VERSION").into(),
         name: name.to_owned(),
         password: format!("{:032x}aA7!", rand::random::<u128>()),
         register: true,
@@ -1201,6 +1212,7 @@ impl Credentials {
     }
     async fn sign_in(&mut self) -> Result<LoggedIn> {
         let (session, canonical) = authenticate(Request::Account {
+        version:env!("CARGO_PKG_VERSION").into(),
             name: self.name.clone(),
             password: self.password.clone(),
             register: self.register,

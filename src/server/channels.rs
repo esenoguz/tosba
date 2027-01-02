@@ -318,6 +318,41 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn immutable_appearance_and_reset_keeps_items_across_relogin() -> Result<()> {
+        use crate::game::Cmd::*;
+        let (mut r, _rx) = fixture()?;
+        let act = |r: &mut Room, cmd| {
+            r.members.get_mut(&0).unwrap().game_time = 0;
+            r.handle(0, Request::Game(cmd))
+        };
+        let hero = |r: &Room| r.members[&0].hero.clone().unwrap();
+        act(&mut r, Sync)?;
+        act(&mut r, Create(3, 2))?;
+        let first = hero(&r);
+        act(&mut r, Look(0))?;
+        act(&mut r, Create(3, 1))?;
+        assert_eq!(hero(&r).look, 2);
+        let old = first.incarnation;
+        act(&mut r, DeleteHero(3, old))?;
+        assert_eq!(hero(&r).level, 0);
+        r.members.get_mut(&0).unwrap().hero = None;
+        act(&mut r, Sync)?;
+        assert_eq!(hero(&r).level, 0);
+        act(&mut r, Create(2, 3))?;
+        let next = hero(&r);
+        assert_eq!((next.level, next.class, next.look), (1, 2, 3));
+        assert_eq!(next.gold, first.gold);
+        assert_eq!(next.chests, first.chests);
+        assert_eq!(next.items.len(), 2);
+        for (it, prev) in next.items.iter().zip(&first.items) {
+            assert!(!it.equipped);
+            assert_eq!(it.id, prev.id);
+        }
+        act(&mut r, DeleteHero(2, old))?;
+        assert_eq!(hero(&r).level, 1);
+        Ok(())
+    }
+    #[test]
     fn separate_classes_and_shared_loot() -> Result<()> {
         use crate::game::{Battle, Cmd::*};
         let (mut r, _rx) = fixture()?;

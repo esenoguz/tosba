@@ -70,6 +70,9 @@ fn manifest(json: &str, current: &str, key: &[u8]) -> Result<Option<Release>> {
     Ok((version(&release.version)? > version(current)?).then_some(release))
 }
 
+pub(crate) fn required(json: &str, current: &str) -> Result<bool> {
+    Ok(manifest(json, current, KEY)?.is_some())
+}
 fn check_digest(hash: digest::Digest, release: &Release) -> Result<()> {
     let actual: String = hash.as_ref().iter().map(|b| format!("{b:02x}")).collect();
     ensure!(actual == release.sha256, "Güncelleme dosyası doğrulanamadı");

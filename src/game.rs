@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct Hero {
+    pub incarnation: u64,
     pub look: u8,
     pub enabled: bool,
     pub class: u8,
@@ -91,6 +92,8 @@ pub enum Cmd {
     Desktop(bool),
     Sync,
     Class(u8),
+    Create(u8, u8),
+    DeleteHero(u8, u64),
     Look(u8),
     Enable(bool),
     Area(u8),
@@ -341,6 +344,7 @@ impl Item {
 impl Hero {
     pub fn new(class: u8) -> Self {
         let mut v = Self {
+            incarnation: rand::random::<u64>().max(1),
             enabled: true,
             level: 1,
             class,

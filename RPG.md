@@ -1,6 +1,6 @@
 # Tosba RPG
 
-İlk girişte **RPG** ekranında görünümünü ve sınıfını seçip **Oluştur** düğmesine bas. Warrior, Rogue, Mage ve Priest için birer karakter açabilirsin. Karakter değiştirince kendi seviyesi, XP’si, yetenekleri, çantası, ekipmanı, yoldaşları ve parası yüklenir. Mevcut kayıt aktif sınıfa aittir. Yeni sınıflar 1. seviyede başlar. Takas açıkken önce takası tamamla veya iptal et. Oturumun açıkken kahramanın görev çubuğunda dolaşır. Ses kanalına girersen arkadaşlarınla, çıkarsan tek başına avlanırsın. Özel mesajlara veya başka bir sunucunun sohbetine bakmak grup avını kesmez. Tek kişilik av loncaya deneyim kazandırmaz.
+Karakterin yoksa oturum açınca oluşturma ekranı otomatik açılır. Sınıfı, cinsiyeti ve stili seçip **Oluştur** düğmesine bas. Bu seçimler karakterin ömrü boyunca sabit kalır. Silmeyi onaylarsan seviye ve deneyim sıfırlanır, takılı parçalar çantaya döner. Eşyalar, altın, kristaller ve sandıklar yeni karaktere geçer. Warrior, Rogue, Mage ve Priest için birer karakter açabilirsin. Karakter değiştirince kendi seviyesi, XP’si, yetenekleri, çantası, ekipmanı, yoldaşları ve parası yüklenir. Mevcut kayıt aktif sınıfa aittir. Yeni sınıflar 1. seviyede başlar. Takas açıkken önce takası tamamla veya iptal et. Oturumun açıkken kahramanın görev çubuğunda dolaşır. Ses kanalına girersen arkadaşlarınla, çıkarsan tek başına avlanırsın. Özel mesajlara veya başka bir sunucunun sohbetine bakmak grup avını kesmez. Tek kişilik av loncaya deneyim kazandırmaz.
 
 **RPG → Masaüstü** bölümünden sosyal animasyonları ve bu cihazdaki otomatik avı bağımsız açıp kapatabilirsin. İkisi de başlangıçta açık. İkisini de kapatırsan karakterler görünmez. Aynı bölümde adları, üç saniyelik sohbet balonlarını, tam ekran görünürlüğünü ve gösterme kısayolunu ayarlayabilirsin. Otomatik boyut, karakterin bulunduğu monitörün Windows ölçeğini izler. İstersen %100, %125, %150, %175, %200 veya %250 seçebilirsin. Varsayılan kısayol **F8**. Bu kısayol yalnızca görünürlüğü değiştirir. **Avı durdur** hesap genelinde savaşı durdurur.
 
@@ -40,7 +40,9 @@ Bağ puanı birlikte geçirilen sesli sohbet süresinden ve karşılıklı konu�
 
 ## Ganimet ve takas
 
-Her yeni karakter iki takılı eşya, 100 altın ve üç sandıkla başlar. Çantada 60 eşyalık yer, 15 ekipman yuvası ve yedi nadirlik vardır.
+Görev çubuğundaki kendi karakterine çift tıklayarak ayrı envanter penceresini aç. Yarı saydam pencere o monitörün solunda dikey olarak ortalanır. Ekipman değiştikçe önizleme yenilenir. Esc ile kapatabilirsin.
+
+Silinenin yerine açılanlar dışında her yeni karakter iki takılı eşya, 100 altın ve üç sandıkla başlar. Çantada 60 eşyalık yer, 15 ekipman yuvası ve yedi nadirlik vardır.
 
 ### Ortak ganimet
 

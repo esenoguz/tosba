@@ -24,7 +24,5 @@ fn main() -> anyhow::Result<()> {
     if crate::upgrade::startup() {
         return Ok(());
     }
-    let result = client::run();
-    crate::upgrade::shutdown();
-    result
+    client::run()
 }

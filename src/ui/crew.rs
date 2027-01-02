@@ -21,6 +21,7 @@ const SPRITE: i32 = 64;
 pub(super) struct Crew {
     arena: battle::Arena,
     boxes: Vec<Actor>,
+    pressed: Option<(HWND, Instant)>,
     ground_frame: Option<(RECT, bool, bool)>,
     monitor_dpi: i32,
     muted_warning: u64,
@@ -145,7 +146,7 @@ impl Actor {
         if self.window.is_null() {
             self.window = CreateWindowExW(
                 WS_EX_LAYERED
-                    | if self.loot.is_some() {
+                    | if self.loot.is_some() || self.local && !self.name.is_empty() {
                         0
                     } else {
                         WS_EX_TRANSPARENT
@@ -156,7 +157,7 @@ impl Actor {
                 w!("STATIC"),
                 w!("Tosba"),
                 WS_POPUP
-                    | if self.loot.is_some() {
+                    | if self.loot.is_some() || self.local && !self.name.is_empty() {
                         0x100 /* SS_NOTIFY */
                     } else {
                         0
@@ -762,6 +763,24 @@ impl Crew {
             }
             a.previous = None;
         }
+    }
+    pub(super) unsafe fn hero_click(&mut self, window: HWND, msg: u32, now: Instant) -> bool {
+        if window.is_null()
+            || !self
+                .actors
+                .iter()
+                .any(|a| a.local && a.window == window && a.departure.is_none())
+        {
+            self.pressed = None;
+            return false;
+        }
+        let double = msg == WM_LBUTTONDBLCLK
+            || self.pressed.is_some_and(|(hwnd, t)| {
+                window == hwnd
+                    && now.saturating_duration_since(t).as_millis() <= GetDoubleClickTime() as u128
+            });
+        self.pressed = if double { None } else { Some((window, now)) };
+        double
     }
     pub(super) fn loot_click(&self, window: HWND) -> Option<i64> {
         if window.is_null() {
@@ -1502,6 +1521,11 @@ mod tests {
                 let hero = c.actors[0].window;
                 assert_eq!(c.loot_click(chest), Some(41));
                 assert_eq!(c.loot_click(hero), None);
+                let now = Instant::now();
+                assert!(!c.hero_click(chest, WM_LBUTTONDBLCLK, now));
+                assert!(!c.hero_click(hero, WM_LBUTTONDOWN, now));
+                assert!(c.hero_click(hero, WM_LBUTTONDOWN, now + Duration::from_millis(20)));
+                assert!(c.hero_click(hero, WM_LBUTTONDBLCLK, now));
                 assert_eq!(
                     GetWindowLongW(chest, GWL_EXSTYLE) as u32 & WS_EX_TRANSPARENT,
                     0
@@ -1672,7 +1696,7 @@ mod tests {
                     assert!(surf.render(a, pose, 800, false));
                     assert_eq!(IsWindowVisible(a.window), 0);
                     let ex = GetWindowLongW(a.window, GWL_EXSTYLE) as u32;
-                    assert_ne!(ex & WS_EX_TRANSPARENT, 0);
+                    assert_eq!(ex & WS_EX_TRANSPARENT == 0, a.local);
                     assert_ne!(ex & WS_EX_NOACTIVATE, 0);
                     if j == 1 && i == 2 && std::env::var_os("SES_RENDER_PREFS").is_some() {
                         std::fs::write(

@@ -1,4 +1,4 @@
-//! Download during a session, but replace the executable only at its boundaries.
+//! Validate the signed release before the UI or authentication can start.
 use crate::update;
 use anyhow::{Context, Result, ensure};
 use std::{
@@ -116,10 +116,22 @@ pub fn offer(json: String) {
         return;
     }
     report("Kontrol ediliyor…");
+    match update::required(&json, CURRENT) {
+        Ok(true) => {}
+        result => {
+            BUSY.store(false, Ordering::Release);
+            report(if result.is_ok() {
+                "Güncel"
+            } else {
+                "Kontrol başarısız"
+            });
+            return;
+        }
+    }
     tokio::spawn(async move {
         let result = tokio::time::timeout(Duration::from_secs(120), stage(exe, &json)).await;
         report(match result {
-            Ok(Ok(true)) => "Çıkışta güncellenecek",
+            Ok(Ok(true)) => "Yeniden açıldığında güncellenecek",
             Ok(Ok(false)) => "Güncel",
             _ => "Güncelleme başarısız",
         });
@@ -213,27 +225,91 @@ fn apply(relaunch: bool) -> Result<bool> {
     Ok(relaunch)
 }
 
-pub fn startup() -> bool {
-    let result = (|| -> Result<bool> {
+fn launch_check() -> Result<bool> {
+    if RUNNING.get().is_none() {
         let exe = env::current_exe()?;
         let id = identity(&exe)?;
         ensure!(RUNNING.set((exe, id)).is_ok());
-        apply(true)
-    })();
-    result.unwrap_or_else(|_| {
-        report("Kurulum başarısız");
-        false
-    })
+    }
+    let (exe, _) = RUNNING.get().unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let json = runtime.block_on(async {
+        tokio::time::timeout(Duration::from_secs(12), crate::client::check_update()).await?
+    })?;
+    let required = update::required(&json, CURRENT)?;
+    if !required {
+        report("Güncel");
+        return Ok(false);
+    }
+    // A previously staged, verified release can be installed immediately.
+    // Its new process runs this gate again before showing any login UI.
+    if apply(true)? {
+        return Ok(true);
+    }
+    let staged = runtime.block_on(async {
+        tokio::time::timeout(Duration::from_secs(180), stage(exe, &json)).await?
+    })?;
+    ensure!(staged && apply(true)?, "Yeni sürüm yüklenemedi");
+    Ok(true)
 }
-
-pub fn shutdown() {
-    let _ = apply(false);
+pub fn startup() -> bool {
+    use windows_sys::{Win32::UI::WindowsAndMessaging::*, core::w};
+    loop {
+        match launch_check() {
+            Ok(exit) => return exit,
+            Err(e) => {
+                let text:Vec<u16>=format!("Tosba güncellenemedi. Giriş için güncel sürüm gerekiyor.\n\n{e}\n\nYeniden denemek için Tekrar Dene'ye bas.").encode_utf16().chain(Some(0)).collect();
+                let button = unsafe {
+                    MessageBoxW(
+                        std::ptr::null_mut(),
+                        text.as_ptr(),
+                        w!("Tosba · Güncelleme"),
+                        MB_ICONWARNING | MB_RETRYCANCEL | MB_SETFOREGROUND,
+                    )
+                };
+                if button != IDRETRY {
+                    return true;
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test]
+    #[ignore = "Checks the signed release without signing into an account"]
+    fn prelogin_update_live() -> Result<()> {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        let json = rt.block_on(crate::client::check_update())?;
+        let release: serde_json::Value = serde_json::from_str(&json)?;
+        let ver = release["version"].as_str().unwrap();
+        assert!(!update::required(&json, ver)?);
+        assert!(update::required(&json, "0.0.0")?);
+        let dir = env::temp_dir().join(format!("tosba-start-{:x}", rand::random::<u128>()));
+        fs::create_dir(&dir)?;
+        let exe = dir.join("Tosba.exe");
+        let candidate = dir.join("next.exe");
+        let backup = dir.join("backup");
+        fs::write(&exe, b"previous")?;
+        assert!(rt.block_on(update::download(&json, "0.0.0", &candidate))?);
+        swap(&exe, &candidate, &backup, || {
+            ensure!(update::verify(&json, "0.0.0", &exe)?);
+            Ok(())
+        })?;
+        assert_eq!(fs::read(&backup)?, b"previous");
+        fs::remove_file(exe)?;
+        fs::remove_file(backup)?;
+        fs::remove_dir(dir)?;
+        println!("Signed prelogin release {ver} verified and installed in a temporary directory.");
+        Ok(())
+    }
     #[test]
     fn updater_preserves_backup_and_rolls_back_failed_launch() -> Result<()> {
         let dir = env::temp_dir().join(format!("ses-swap-{:x}", rand::random::<u128>()));
