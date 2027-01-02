@@ -17,7 +17,13 @@ Ayarlar → Karakterim bölümündeki kişilik ve arkadaşlık geçmişi RPG kah
 
 Yetenekler sekmesinden kullanacağın beceriyi sabitleyebilirsin. Otomatik mod en yüksek açık beceriyi kullanır. Sınıf değiştirince seviyen korunur ve seçim otomatiğe döner.
 
-Her on seviyede yeni bir bölge açılır. Üst sınır 100. Grup, üyelerin seçtiği bölgelerden en düşük seviyeli olanında savaşır. Her altıncı düşman bir boss. Arkadaşlık bağı gelişmiş ikililer aynı gruptayken ek hasar ve deneyim kazanır. Her yoldaş kendi deneyimini saklar, 20 XP başına bir seviye kazanır ve 100 ile 500 XP’de evrim geçirir.
+Her on seviyede yeni bir bölge açılır. Üst sınır 100. Av sırası kanalda otomatik avı açık oyuncular arasında döner. Sıra sana geldiğinde av seviyen esas alınır. Yeni bölgeye geçiş otomatik olur. Önceki bölgenin en güçlü yaratığı senden en fazla iki seviye düşükse o bölgeyi de seçebilirsin.
+
+- **En fazla iki seviye fark** varsa karakter doğrudan savaşır.
+- **Yaratık en az üç seviye yüksekse** karakter önce ürküp geri çekilir, sonra uzaktan destek verir. Yaratığa yakın seviyede savaşçı kalmazsa av ödülsüz biter.
+- **Karakter en az üç seviye yüksekse** ilgilenmeden uzaklaşır. O savaştan XP veya ganimet kazanmaz.
+- Hasar veren her karakter kendi seviyesinin 8 fazlası kadar XP alır. Boss ödülü üç katıdır. Arkadaşlık bonusu yaklaşık %10 ekler. Örneğin 1. ve 60. seviyedeki iki karakter birlikte normal bir avı tamamlarsa sırasıyla 9 ve 68 XP alır.
+- Her altıncı karşılaşmada seçilen türün boss sürümü gelir. Yoldaşlar her 20 XP’de bir seviye kazanır ve 100 ile 500 XP’de evrim geçirir.
 
 ## Ortak av ve dünya bossu
 
@@ -71,7 +77,20 @@ Her Tosba sunucusu ayrı bir loncadır. Kahraman ve çanta hesabına bağlıdır
 
 ## İzometrik savaş
 
-Yaratıklar sekmesinde galeri numaraları yazıyor. Seçilen 60 yaratık 10 bölgeye dağıtıldı. Her bölgede beş normal yaratık ve bir boss var. Üçüncü boss karşılaşmasında bölge bossunun daha büyük ve güçlü dünya sürümü gelir.
+**Yaratıklar** sekmesinde her seviyenin iki farklı türünü görebilirsin. Sunucu aynı seviyedeki avlarda iki türü sırayla seçer. Toplam 200 farklı çizim vardır. “Özel” işareti bölgenin simge türünü belirtir. Boss olup olmadığı karşılaşma sırasına bağlıdır.
+
+| Seviye | Örnek türler |
+|---|---|
+| 1 | Toprak Solucanı ve Yeşil Tırtıl |
+| 2 | Bahçe Salyangozu ve Yaprak Böceği |
+| 3 | Tarla Faresi ve Arap Tavşanı |
+| 4 | Boz Kurt ve Çöl Tilkisi |
+| 5–30 | Uçan Sincap, Pangolin, Armadillo, Kum Akrebi ve Çıngıraklı |
+| 31–50 | Yaban Domuzu, Vaşak, Varan ve Kral Kobra |
+| 51–59 | Çita, Kara Panter, Jaguar ve Mastodon |
+| 60 | Alev Ejderi ve Asya Fili |
+| 61–80 | Tüylü Mamut, Buz Kraken, Tiranozor ve Kaya Ejderi |
+| 81–100 | Kemik Minotor, İskelet Ejder, Altın Ejder ve Göksel Dehşet |
 
 Dört sınıfın kadın ve erkek seçenekleriyle iki saç stili var. Savaşta ve kahraman önizlemesinde 15 yuva birbirinden bağımsız çizilir. Her parçanın +0 başlangıç görünümü ve +1 ile +10 arasında on ayrı tasarımı var. Bir eşyayı geliştirmen diğer parçaları değiştirmez. Kanatlar yalnızca kanat takılıyken görünür. Rogue sol elde ikinci hançer, diğer sınıflar kalkan kullanır. İki yüzük aynı tasarım serisini kullanır ve iki farklı ele takılır. Aynı tür ve seviyedeki eşyalar temel çizimi paylaşır. Nadirlik ve özel güçlerin efektleri ayrıca işlenir.
 

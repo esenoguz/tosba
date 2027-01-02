@@ -170,14 +170,14 @@ pub struct Battle {
 pub const CLASSES: [&str; 4] = ["Warrior", "Rogue", "Mage", "Priest"];
 pub const AREAS: [&str; 10] = [
     "Yeşil Vadi",
-    "Karanlık Orman",
-    "Terk Edilmiş Maden",
-    "Lanetli Mezarlık",
+    "Bambu Ormanı",
+    "Kayalık Geçit",
+    "Yüksek Yayla",
+    "Yırtıcılar Vadisi",
+    "Devler Ovası",
     "Buz Krallığı",
-    "Volkan",
-    "Ejderha Yuvası",
-    "Gökyüzü Tapınağı",
-    "Hiçlik",
+    "Kadim Dünya",
+    "Lanetli Hisar",
     "Tanrılar Diyarı",
 ];
 pub const PETS: [&str; 8] = [
@@ -342,6 +342,19 @@ impl Item {
     }
 }
 impl Hero {
+    pub fn hunt_level(&self) -> u32 {
+        let level = self.level.clamp(1, 100);
+        let cap = (u32::from(self.area) + 1) * 10;
+        if level <= cap + 2 {
+            level.min(cap)
+        } else {
+            level
+        }
+    }
+    pub fn can_hunt_in(&self, region: u8) -> bool {
+        let first = u32::from(region) * 10 + 1;
+        region < 10 && (first..=first + 11).contains(&self.level)
+    }
     pub fn new(class: u8) -> Self {
         let mut v = Self {
             incarnation: rand::random::<u64>().max(1),
@@ -448,13 +461,28 @@ mod progression_tests {
             369, 371, 373, 374, 411, 445, 412, 448, 384, 418, 386, 420, 422, 387, 423, 457, 459,
             390, 392, 462, 430, 465, 395, 393, 463,
         ];
-        let mut actual = MOBS.map(|mob| mob.4);
+        let mut actual = MOBS[..60].iter().map(|mob| mob.4).collect::<Vec<_>>();
         expected.sort_unstable();
         actual.sort_unstable();
         assert_eq!(actual, expected);
+        for lv in 1..=100 {
+            assert_eq!(MOBS.iter().filter(|m| m.5 == lv).count(), 2);
+        }
+        for lv in 1..=100 {
+            assert_eq!(MOBS.iter().filter(|m| m.5 == lv).count(), 2);
+        }
         for area in 0..10 {
             assert_eq!(MOBS.iter().filter(|m| m.2 == area && m.3).count(), 1);
-            assert_eq!(MOBS.iter().filter(|m| m.2 == area && !m.3).count(), 5);
+            assert!(MOBS.iter().filter(|m| m.2 == area && !m.3).count() >= 5);
+            assert!(
+                MOBS.iter()
+                    .any(|m| m.2 == area && !m.3 && m.5 == area * 10 + 1)
+            );
+            assert!(
+                MOBS.iter()
+                    .filter(|m| m.2 == area)
+                    .all(|m| (m.5 - 1) / 10 == area)
+            );
         }
     }
 }

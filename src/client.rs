@@ -1246,7 +1246,6 @@ impl App {
         connected: &mut bool,
         restored: bool,
     ) -> Result<SessionExit> {
-        let created = credentials.register;
         let (mut socket, id, user, pass) =
             timeout(Duration::from_secs(12), credentials.sign_in()).await??;
         *connected = true;
@@ -1258,7 +1257,6 @@ impl App {
         );
         room.emit(Event::Connected {
             name: credentials.name.clone(),
-            created,
         });
         if restored {
             room.emit(Event::Status(

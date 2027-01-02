@@ -139,7 +139,6 @@ pub enum Event {
     Photos(Vec<(String, String)>),
     Connected {
         name: String,
-        created: bool,
     },
     Disconnected(String),
     Status(String),

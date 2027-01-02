@@ -9,7 +9,6 @@ use motion::Fx;
 use settings::Settings;
 use std::time::{Duration, Instant};
 
-const ART: &[u8; 10 * 5 * 64 * 64 * 4] = include_bytes!("../crew.bgra");
 const LIFE: Duration = Duration::from_secs(3);
 const EXIT: Duration = Duration::from_millis(1350);
 const CLEAR: u32 = 0x010103;
@@ -320,7 +319,7 @@ impl Surface {
             }
         }
     }
-    unsafe fn paint(&mut self, a: &Actor, p: Paint) {
+    unsafe fn paint(&mut self, a: &Actor, mut p: Paint) {
         if let Some((_, count)) = a.loot {
             self.paint_loot(count);
             return;
@@ -426,40 +425,11 @@ impl Surface {
         if p.rpg.behind(pixels, p.left, base) {
             return;
         }
-        if !p.rpg.dress(pixels, p.left, base) {
-            let frame = art(a.skin, p.frame);
-            for (i, px) in frame.chunks_exact(4).enumerate() {
-                let y = base
-                    + if p.act.id == 16 && p.act.role == 0 {
-                        24 + (i as i32 / 64) * 5 / 8
-                    } else {
-                        i as i32 / 64
-                    };
-                if y >= H {
-                    break;
-                }
-                if px[3] == 0 {
-                    continue;
-                }
-                if (p.act.id == 94 && ((i * 71 + i / 64 * 5) % 10) < p.act.tick as usize)
-                    || (p.act.id == 95
-                        && p.act.role == 0
-                        && ((i * 71 + i / 64 * 5) % 12) > p.act.tick as usize)
-                {
-                    continue;
-                }
-                let col = i as i32 % 64;
-                let dx = if p.left { 31 - col } else { col - 32 };
-                let x = mid
-                    + if p.act.id == 16 && p.act.role == 0 {
-                        dx * 5 / 8
-                    } else {
-                        dx
-                    };
-                pixels[(y * W + x) as usize] = u32::from_le_bytes(px.try_into().unwrap());
-            }
+        if !p.rpg.costume && !p.rpg.in_formation() {
+            p.rpg.preview(a.skin);
         }
-        p.rpg.front(pixels, p.left, base, p.frame);
+        p.rpg.dress(pixels, p.left, base);
+        p.rpg.front(pixels, p.left, base);
         motion::effects(pixels, p, base, a.skin);
         stage::props(pixels, p, base);
     }
@@ -577,31 +547,14 @@ impl Drop for Surface {
 }
 
 pub(super) fn mob_tile(id: u8) -> usize {
-    74 + crate::game::MOBS
+    crate::game::MOBS
         .get(id as usize)
         .map_or(0, |m| m.1 as usize)
 }
-fn art(skin: usize, frame: usize) -> &'static [u8] {
-    if skin >= 10 {
-        static FOES: &[u8; 60 * 16384] = include_bytes!("../iso-beasts.bgra");
-        let (atlas, i): (&[u8], usize) = match skin {
-            74..=133 => (FOES, skin - 74),
-            _ => (ART, 0),
-        };
-        return &atlas[i * 16384..(i + 1) * 16384];
-    }
-    if frame >= 15 {
-        static VOICES: &[u8; 50 * 64 * 64 * 4] = include_bytes!("../voices.bgra");
-        let offset = (skin * 5 + frame - 15) * 64 * 64 * 4;
-        return &VOICES[offset..offset + 64 * 64 * 4];
-    }
-    if frame >= 5 {
-        static EXTRA: &[u8; 100 * 64 * 64 * 4] = include_bytes!("../poses.bgra");
-        let offset = (((frame / 5 - 1) * 10 + skin) * 5 + frame % 5) * 64 * 64 * 4;
-        return &EXTRA[offset..offset + 64 * 64 * 4];
-    }
-    let offset = (skin * 5 + frame) * 64 * 64 * 4;
-    &ART[offset..offset + 64 * 64 * 4]
+fn monster_art(tile: usize) -> &'static [u8] {
+    const BYTES: usize = 64 * 64 * 4;
+    static ATLAS: &[u8; crate::game::MOBS.len() * BYTES] = include_bytes!("../iso-beasts.bgra");
+    &ATLAS[tile * BYTES..(tile + 1) * BYTES]
 }
 
 fn in_call(members: &[Member], me: Option<&str>) -> bool {
@@ -1263,15 +1216,15 @@ pub(super) unsafe fn item_icon(
     );
 }
 
-pub(super) unsafe fn portrait(
-    dc: HDC,
-    skin: usize,
-    pose: usize,
-    x: i32,
-    y: i32,
-    size: i32,
-    bg: u32,
-) {
+pub(super) unsafe fn portrait(dc: HDC, skin: usize, x: i32, y: i32, size: i32, bg: u32) {
+    let hero = crate::game::Hero {
+        look: (skin / 4) as u8,
+        ..Default::default()
+    };
+    hero_portrait(dc, &hero, (skin % 4) as u8, None, x, y, size, bg);
+}
+
+pub(super) unsafe fn monster_portrait(dc: HDC, skin: usize, x: i32, y: i32, size: i32, bg: u32) {
     let mut info = BITMAPINFO::default();
     info.bmiHeader = BITMAPINFOHEADER {
         biSize: size_of::<BITMAPINFOHEADER>() as u32,
@@ -1281,24 +1234,11 @@ pub(super) unsafe fn portrait(
         biBitCount: 32,
         ..Default::default()
     };
-    if skin < 10 {
-        let hero = crate::game::Hero {
-            look: (skin / 4) as u8,
-            ..Default::default()
-        };
-        hero_portrait(dc, &hero, (skin % 4) as u8, None, x, y, size, bg);
-        return;
-    }
-    let mask = (74..134)
-        .contains(&skin)
-        .then(|| equipment::ground(skin - 74 + 16, 64, art(skin, pose)));
+    let image = monster_art(skin);
+    let (limits, _) = equipment::ground(skin + 16, 64, image);
     let mut buf = [0u32; 64 * 64];
-    for (i, (dst, src)) in buf
-        .iter_mut()
-        .zip(art(skin, pose).chunks_exact(4))
-        .enumerate()
-    {
-        *dst = if src[3] == 0 || mask.is_some_and(|m| i / 64 >= m.0[i % 64] as usize) {
+    for (i, (dst, src)) in buf.iter_mut().zip(image.chunks_exact(4)).enumerate() {
+        *dst = if src[3] == 0 || i / 64 >= limits[i % 64] as usize {
             bg
         } else {
             u32::from_le_bytes(src.try_into().unwrap())

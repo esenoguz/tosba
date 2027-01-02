@@ -278,6 +278,61 @@ mod tests {
     }
 
     #[test]
+    fn mixed_levels_share_the_scene_but_not_unearned_rewards() -> Result<()> {
+        use crate::game::{Cmd, MOBS};
+        let (mut room, mut clients) = fixture()?;
+        for id in 0..2 {
+            room.handle(id, Request::Game(Cmd::Sync))?;
+            room.handle(id, Request::Game(Cmd::Class(id)))?;
+            room.handle(id, Request::Voice(true))?;
+        }
+        let high = room.members.get_mut(&1).unwrap().hero.as_mut().unwrap();
+        high.level = 60;
+        high.area = 5;
+        high.hp = high.max_hp();
+        for c in &mut clients {
+            c.drain();
+        }
+        let mut encounters = vec![];
+        for second in 1..=560 {
+            rpg::tick_at(&mut room, second * 1000)?;
+            let mut scenes = Vec::new();
+            for client in &mut clients {
+                for reply in client.drain() {
+                    if let Reply::Battle(b) = reply {
+                        if b.max_hp > 0 {
+                            scenes.push((b.monster, b.hp, b.position, b.at));
+                        }
+                        if b.max_hp > 0 && b.hp == 0 && scenes.len() == 1 {
+                            encounters.push(MOBS[b.monster as usize].5);
+                            if encounters.len() == 1 {
+                                assert_eq!(b.party.len(), 1);
+                                assert_eq!(b.spectators[0].level, 60);
+                                assert_eq!(room.members[&1].hero.as_ref().unwrap().xp, 0);
+                                assert!(economy::ground(&room.db, "user1", 1)?.is_empty());
+                            } else {
+                                assert_eq!(b.party.len(), 2);
+                            }
+                        }
+                    }
+                }
+            }
+            if !scenes.is_empty() {
+                assert_eq!(scenes.len(), 2);
+                assert_eq!(scenes[0], scenes[1]);
+            }
+            if encounters.len() == 2 {
+                break;
+            }
+        }
+        assert_eq!(encounters, [1, 60]);
+        assert_eq!(room.members[&0].hero.as_ref().unwrap().xp, 18);
+        assert_eq!(room.members[&1].hero.as_ref().unwrap().xp, 68);
+        assert_eq!(economy::ground(&room.db, "user0", 0)?.len(), 2);
+        assert_eq!(economy::ground(&room.db, "user1", 1)?.len(), 1);
+        Ok(())
+    }
+    #[test]
     fn loot_requires_a_real_hit_and_survives_logout() -> Result<()> {
         use crate::game::Cmd::*;
         let (mut r, mut rx) = fixture()?;

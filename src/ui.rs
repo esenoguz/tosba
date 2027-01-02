@@ -20,7 +20,6 @@ mod textbox;
 use crate::wire::{Post, Role};
 mod spaces;
 mod tray;
-mod welcome;
 use crate::model::{Action, Bridge, Event, Member, VoicePath};
 use crate::settings;
 use anyhow::{Context, Result, ensure};
@@ -277,7 +276,6 @@ struct State {
     me: Option<String>,
     waiting: bool,
     register: bool,
-    welcome: Option<welcome::Welcome>,
     call: Option<(i64, String, Vec<Member>)>,
     members: Vec<Member>,
     messages: VecDeque<Message>,
@@ -915,12 +913,11 @@ impl Ui {
                     photos::store(items);
                     self.overlay.borrow_mut().invalidate();
                 }
-                Event::Connected { name, created } => {
+                Event::Connected { name } => {
                     self.crew.borrow_mut().reset();
                     self.space_dialog.set(None);
                     photos::clear();
                     *state = State {
-                        welcome: created.then(welcome::Welcome::default),
                         me: Some(name),
                         switching: true,
                         ..State::default()
@@ -947,7 +944,6 @@ impl Ui {
                     self.inventory_profile(&profile);
                     let mut view = self.adventure.borrow_mut();
                     let was_open = view.open;
-                    if profile.hero.level == 0 { state.welcome = None; }
                     view.update(profile);
                     creation |= !was_open && view.open;
                 }
@@ -970,9 +966,6 @@ impl Ui {
                 Event::Members(list) => {
                     state.call = None;
                     state.members = list;
-                    if state.own().is_some_and(|m| m.skin.is_some()) {
-                        state.welcome = None;
-                    }
                     buttons = true;
                 }
                 Event::Past(post) => {
@@ -1362,20 +1355,15 @@ impl Ui {
             FIELD,
             9,
         );
-        let banner_height = if let Some(welcome) = &state.welcome {
-            welcome.paint(dc, fonts, side, end, height)
-        } else {
-            0
-        };
         self.history(
             dc,
             fonts,
             state,
             rect(
                 side + 17,
-                HEADER + 14 + banner_height,
+                HEADER + 14,
                 end - side - 36,
-                height - HEADER - 90 - extra - banner_height,
+                height - HEADER - 90 - extra,
             ),
         );
         self.social_panels(dc, fonts, state, width, height);
@@ -1393,9 +1381,6 @@ impl Ui {
             return;
         }
         if state.messages.is_empty() {
-            if state.welcome.is_some() {
-                return;
-            }
             let y = r.bottom - 140;
             panel(dc, rect(r.left, y, 60, 60), LINE, 30);
             draw(
@@ -1843,9 +1828,6 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         return 0;
     }
     if ui.post_event(msg, lp) {
-        return 0;
-    }
-    if ui.welcome_event(msg, lp) {
         return 0;
     }
     if ui.preference_event(msg, wp, lp) {

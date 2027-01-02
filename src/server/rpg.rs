@@ -39,7 +39,9 @@ struct Arena {
 
     area: u8,
     monster: u8,
-    decks: [Vec<u8>; 2],
+    prey_level: u8,
+    last_target: Option<u8>,
+    alternate: u128,
     hp: u32,
     max_hp: u32,
     wave: u8,
@@ -106,17 +108,22 @@ fn restore(f: &mut Fighter, amount: u32) {
     f.heal += gain;
 }
 
-fn advance(h: &mut Hero, boss: bool, area: u8, friend: bool) {
+fn advance(h: &mut Hero, boss: bool, friend: bool) {
     h.kills = h.kills.saturating_add(1);
     h.bosses = h.bosses.saturating_add(u32::from(boss));
     h.pet_xp = h.pet_xp.saturating_add(if boss { 5 } else { 1 });
-    let xp = (9 + u32::from(area) * 10) * if boss { 3 } else { 1 };
+    let xp = (8 + h.level.min(100)) * if boss { 3 } else { 1 };
     h.xp =
         h.xp.saturating_add(xp + if friend { xp.div_ceil(10) } else { 0 });
     let before = h.level;
     while h.level < 100 && h.xp >= h.next_xp() {
         h.xp -= h.next_xp();
         h.level += 1;
+    }
+    if h.level > before
+        && (!h.can_hunt_in(h.area) || h.area as u32 == before.saturating_sub(1) / 10)
+    {
+        h.area = ((h.level - 1) / 10).min(9) as u8;
     }
     if h.level >= 100 {
         h.xp = 0;
@@ -186,6 +193,37 @@ fn fighter(seat: &Seat<'_>) -> Fighter {
     f
 }
 impl Arena {
+    // Freeze the target through approach and combat. Rotate by server seat, even across regions.
+    fn participants(
+        &mut self,
+        now: u64,
+        ids: &mut Vec<u8>,
+        stats: impl Fn(u8) -> (u32, u32),
+    ) -> u8 {
+        if self.hp > 0
+            && !ids
+                .iter()
+                .any(|&id| stats(id).0.abs_diff(self.prey_level as u32) <= 2)
+        {
+            // Nobody can lead the hunt anymore. No kill, XP or loot.
+            self.hp = 0;
+            self.idle = None;
+        }
+        if self.hp == 0 && self.next_spawn != 0 && now >= self.next_spawn && !ids.is_empty() {
+            let id = ids
+                .iter()
+                .copied()
+                .find(|&i| self.last_target.is_none_or(|last| i > last))
+                .unwrap_or(ids[0]);
+            self.last_target = Some(id);
+            self.prey_level = stats(id).1.clamp(1, 100) as u8;
+        } else if self.hp == 0 {
+            return self.area;
+        }
+        ids.retain(|&id| stats(id).0 <= u32::from(self.prey_level) + 2);
+        ids.sort_by_key(|&id| stats(id).0 + 2 < u32::from(self.prey_level));
+        (self.prey_level - 1) / 10
+    }
     fn schedule(&mut self, now: u64, area: u8, seats: &[Seat<'_>]) -> bool {
         let delay = || 180_000 + rand::random::<u64>() % 60_001;
         if seats.is_empty() {
@@ -210,11 +248,19 @@ impl Arena {
     }
 
     fn spawn(&mut self, area: u8, seats: &[Seat<'_>]) {
-        let size = seats.len() as u32;
-        if self.area != area {
-            self.wave = 0;
-            self.decks = Default::default();
-        }
+        let level = if self.prey_level == 0 {
+            seats
+                .first()
+                .map_or(1, |s| s.hero.level.clamp(1, 100) as u8)
+        } else {
+            self.prey_level
+        };
+        self.prey_level = level;
+        let size = seats
+            .iter()
+            .filter(|s| s.hero.level.abs_diff(level as u32) <= 2)
+            .count()
+            .max(1) as u32;
         self.area = area;
         self.turn = 0;
         self.wave = self.wave % 6 + 1;
@@ -223,22 +269,22 @@ impl Arena {
             self.boss_cycle = (self.boss_cycle + 1) % 3;
         }
         self.world_boss = boss && self.boss_cycle == 0;
-        let deck = &mut self.decks[boss as usize];
-        if deck.is_empty() {
-            deck.extend(
-                crate::game::MOBS
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, m)| m.2 == area && m.3 == boss)
-                    .map(|(i, _)| i as u8),
-            );
-        }
-        let index = rand::random::<u32>() as usize % deck.len();
-        self.monster = deck.swap_remove(index);
-        let base = 17 + u32::from(area) * 36;
-        self.max_hp =
-            base * (8 + if boss { 3 } else { u32::from(self.monster % 3) }) * (4 + 3 * size) / 7;
-        // Veterans returning to the starting area should still see a fight.
+        use crate::game::MOBS;
+        // One bit per level. Interleaved level groups keep their own species rotation.
+        let bit = 1u128 << (level - 1);
+        let mut pool = MOBS.iter().enumerate().filter(|(_, m)| m.5 == level);
+        let first = pool.next().expect("first species");
+        let second = pool.next().expect("second species");
+        self.monster = if self.alternate & bit == 0 {
+            first.0
+        } else {
+            second.0
+        } as u8;
+        self.alternate ^= bit;
+        let rank = u32::from(MOBS[self.monster as usize].5 - 1);
+        let base = 12 + rank * 36 / 10;
+        self.max_hp = base * (if boss { 11 } else { 8 }) * (4 + 3 * size) / 7;
+        // Ensure even well-equipped parties see at least one animation cycle.
         self.max_hp = self
             .max_hp
             .max(3 * seats.iter().map(|s| s.hero.attack()).sum::<u32>());
@@ -301,6 +347,20 @@ impl Arena {
             }
             let state = self.states.get_mut(&seat.id).unwrap();
             let h = seat.hero;
+            if h.level + 2 < u32::from(self.prey_level) {
+                let f = &mut party[i];
+                f.skill = 255;
+                f.damage = (h.attack() / 2)
+                    .clamp(1, (self.max_hp / 30).max(1))
+                    .min(self.hp);
+                self.hp -= f.damage;
+                let key = (seat.name.to_lowercase(), h.class);
+                if !self.hitters.contains(&key) {
+                    self.hitters.push(key);
+                }
+                self.bonus |= h.unique(5);
+                continue;
+            }
             let skill = if self.turn % 3 == 1 {
                 h.skill.min(h.highest_skill())
             } else {
@@ -410,7 +470,7 @@ impl Arena {
                 party
                     .iter()
                     .enumerate()
-                    .filter(|(_, f)| f.hp > 0)
+                    .filter(|(_, f)| f.hp > 0 && f.level + 2 >= u32::from(self.prey_level))
                     .min_by_key(|(_, f)| rand::random::<u32>() / if f.class == 0 { 2 } else { 1 })
                     .map(|(i, _)| i)
             });
@@ -423,7 +483,15 @@ impl Arena {
                 if std::mem::take(&mut state.evade) {
                     continue;
                 }
-                let raw = (14 + 19 * u32::from(area)) * if boss { 3 } else { 2 } / 2;
+                let raw = (10
+                    + 19 * u32::from(crate::game::MOBS[self.monster as usize].5 - 1) / 10)
+                    * if boss { 3 } else { 2 }
+                    / 2;
+                let raw = if h.level + 2 < u32::from(self.prey_level) {
+                    raw.min(h.max_hp() / 5)
+                } else {
+                    raw
+                };
                 let mut hit = raw.saturating_sub(h.defense() / 2).max(raw / 5);
                 if f.effects & AURA != 0 {
                     hit = (hit * 75).div_ceil(100);
@@ -494,6 +562,10 @@ pub(super) fn tick_at(room: &mut Room, now: u64) -> Result<()> {
         }
         let audience = seats.clone();
         seats.retain(|id| hunting(&room.members[id]));
+        let area = arena.participants(now, &mut seats, |id| {
+            let h = room.members[&id].hero.as_ref().unwrap();
+            (h.level, h.hunt_level())
+        });
         let spectators = audience
             .iter()
             .filter(|id| !seats.contains(id))
@@ -529,11 +601,6 @@ pub(super) fn tick_at(room: &mut Room, now: u64) -> Result<()> {
                 }
             })
             .collect();
-        let area = roster
-            .iter()
-            .map(|seat| seat.hero.area)
-            .min()
-            .unwrap_or_default();
 
         if !arena.schedule(now, area, &roster) {
             let party = roster.iter().map(fighter).collect::<Vec<_>>();
@@ -592,7 +659,7 @@ pub(super) fn tick_at(room: &mut Room, now: u64) -> Result<()> {
             h.hp = f.hp;
             if let Some(tx) = &victory {
                 if arena.hitters.contains(&(f.name.to_lowercase(), h.class)) {
-                    advance(h, b.boss, area, f.friend);
+                    advance(h, b.boss, f.friend);
                 }
                 economy::save(tx, &f.name, h)?;
             }
@@ -675,18 +742,45 @@ mod tests {
     }
     #[test]
     fn bestiary_rotates_every_species_in_its_own_region() {
-        let h = Hero::new(0);
+        use crate::game::MOBS;
+        let mut h = Hero::new(0);
         let mut a = Arena::default();
         let mut seen = std::collections::HashSet::new();
-        for zone in 0..10 {
-            for _ in 0..240 {
+        for level in 1..=100 {
+            h.level = level;
+            let zone = ((level - 1) / 10) as u8;
+            for n in 0..18 {
+                a.prey_level = level as u8;
                 a.spawn(zone, &[seat(1, &h)]);
-                let mob = crate::game::MOBS[a.monster as usize];
-                assert_eq!((mob.2, mob.3), (zone, a.wave == 6));
+                let mob = MOBS[a.monster as usize];
+                assert_eq!(mob.2, zone);
+
+                assert_eq!(mob.5 as u32, level);
+                if n == 0 {
+                    match level {
+                        1 => assert_eq!(mob.0, "Toprak Solucanı"),
+                        4 => assert_eq!(mob.0, "Boz Kurt"),
+                        60 => assert_eq!(mob.0, "Alev Ejderi"),
+                        _ => {}
+                    }
+                }
                 seen.insert(a.monster);
             }
         }
-        assert_eq!(seen.len(), crate::game::MOBS.len());
+        assert_eq!(seen.len(), MOBS.len());
+        let low = Hero::new(0);
+        a.prey_level = 1;
+        a.spawn(0, &[seat(1, &h), seat(2, &low)]);
+        assert_eq!(MOBS[a.monster as usize].5, 1);
+        h.level = 59;
+        h.area = 5;
+        h.xp = h.next_xp() - 1;
+        advance(&mut h, false, false);
+        assert_eq!((h.level, h.area), (60, 5));
+        advance(&mut h, true, false);
+        h.xp = h.next_xp() - 1;
+        advance(&mut h, false, false);
+        assert_eq!(h.area, 6);
     }
     #[test]
     fn every_class_can_clear_six_waves_and_reach_the_first_boss() {
@@ -701,7 +795,7 @@ mod tests {
                     assert!(f.hp <= f.max_hp);
                     h.hp = f.hp;
                     if b.hp == 0 {
-                        advance(&mut h, b.boss, 0, false);
+                        advance(&mut h, b.boss, false);
                         break;
                     }
                     assert!(turn < 40);
@@ -755,11 +849,11 @@ mod tests {
     #[test]
     fn friendship_boost_and_level_cap() {
         let mut h = Hero::new(2);
-        advance(&mut h, false, 0, true);
+        advance(&mut h, false, true);
         assert_eq!(h.xp, 10);
         h.level = 99;
         h.xp = h.next_xp() - 1;
-        advance(&mut h, true, 9, true);
+        advance(&mut h, true, true);
         assert_eq!((h.level, h.xp, h.hp), (100, 0, h.max_hp()));
     }
 
@@ -787,6 +881,52 @@ mod tests {
     }
 
     #[test]
+    fn stronger_species_never_lose_base_health_at_region_boundaries() {
+        let mut prev = 0;
+        let mut hero = Hero::new(0);
+        for lvl in 1..=100 {
+            hero.level = lvl;
+            let mut arena = Arena::default();
+            arena.spawn(((lvl - 1) / 10) as u8, &[seat(1, &hero)]);
+            assert!(arena.max_hp >= prev);
+            prev = arena.max_hp;
+        }
+    }
+
+    #[test]
+    fn level_rotation_support_and_personal_xp() {
+        let mut a = Arena {
+            next_spawn: 1,
+            ..Default::default()
+        };
+        let levels = [1, 3, 4, 60];
+        for (index, level) in levels.iter().enumerate() {
+            let mut ids = vec![0, 1, 2, 3];
+            a.participants(1, &mut ids, |i| (levels[i as usize], levels[i as usize]));
+            assert_eq!(a.prey_level as u32, *level);
+            if index == 0 {
+                assert_eq!(ids, vec![0, 1]);
+            }
+        }
+        let mut small = Hero::new(0);
+        let mut big = Hero::new(1);
+        big.level = 60;
+        let mut helper = seat(1, &small);
+        helper.name = "helper";
+        let group = [seat(3, &big), helper];
+        a.spawn(5, &group);
+        a.hp = 100000;
+        let snap = a.round(&group, 5);
+        assert!(snap.party[1].damage > 0 && a.hitters.contains(&("helper".into(), 0)));
+        let mut only_helper = vec![0];
+        a.participants(2, &mut only_helper, |_| (1, 1));
+        assert_eq!(a.hp, 0);
+        advance(&mut small, false, false);
+        advance(&mut big, false, false);
+        assert_eq!((small.xp, big.xp), (9, 68));
+    }
+
+    #[test]
     fn world_boss_is_every_third_regional_boss_and_scales_with_party() {
         let h = Hero::new(0);
         let mut solo = Arena::default();
@@ -797,7 +937,7 @@ mod tests {
             assert_eq!(solo.world_boss, wave % 18 == 0);
             if solo.world_boss {
                 assert!(duo.world_boss && duo.max_hp > solo.max_hp);
-                assert!(crate::game::MOBS[duo.monster as usize].3);
+                assert_eq!(crate::game::MOBS[duo.monster as usize].5, 1);
             }
         }
     }

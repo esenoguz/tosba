@@ -636,7 +636,7 @@ fn apply(r: &mut Room, id: u8, cmd: Cmd) -> Result<String> {
         }
         Cmd::Collect(key, slot) => msg = collect(&tx, &name, &mut h, key, slot, &mut notify)?,
         Cmd::Skill(v) if v == 255 || v <= h.highest_skill() => h.skill = v,
-        Cmd::Area(a) if a < 10 && h.level > a as u32 * 10 => h.area = a,
+        Cmd::Area(a) if h.can_hunt_in(a) => h.area = a,
         Cmd::Enable(v) => h.enabled = v,
         Cmd::Pet(v) if v < 8 => h.choose_pet(v),
         Cmd::Equip(k) => {

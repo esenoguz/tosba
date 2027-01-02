@@ -93,7 +93,6 @@ pub(super) struct Prefs {
     photo: Option<String>,
     initial_skin: Option<u8>,
     skin: Option<u8>,
-    step: usize,
     original: String,
     error: String,
     last: Instant,
@@ -834,8 +833,7 @@ impl Prefs {
                     );
                 }
                 if let Some(id) = self.skin {
-                    let pose = [0, 1, 2, 3][self.step % 4];
-                    super::crew::portrait(dc, id as usize, pose, x + 10, top + 6, 80, 0x1e1f22);
+                    super::crew::portrait(dc, id as usize, x + 10, top + 6, 80, 0x1e1f22);
                     let caption = if Some(id) != self.initial_skin {
                         "YENİ SEÇİM"
                     } else {
@@ -941,8 +939,7 @@ impl Prefs {
                     }
                     let px = (tile.left + tile.right - size) / 2;
                     let py = (tile.top + tile.bottom - 26 - size) / 2;
-                    let pose = if hover { self.step % 4 } else { 0 };
-                    super::crew::portrait(dc, idx, pose, px, py, size, bg);
+                    super::crew::portrait(dc, idx, px, py, size, bg);
                     draw(
                         dc,
                         f.strong,
@@ -1046,7 +1043,6 @@ impl Ui {
             photo: None,
             skin,
             initial_skin: skin,
-            step: 0,
             original,
             error: String::new(),
             last: Instant::now(),
@@ -1191,7 +1187,6 @@ impl Ui {
             Personality(id) => s.personality = id,
             Character(id) => {
                 p.skin = Some(id);
-                p.step = 0;
             }
             Overlay => s.overlay = !s.overlay,
             GamesOnly => s.overlay_games_only = !s.overlay_games_only,
@@ -1394,14 +1389,6 @@ impl Ui {
     pub(super) unsafe fn preference_tick(&self) {
         let mut guard = self.prefs.borrow_mut();
         let Some(p) = guard.as_mut() else { return };
-        if p.tab == CHARACTER_TAB
-            && matches!(p.hot, Some(Character(_)))
-            && p.last.elapsed().as_millis() >= 145
-        {
-            p.step = (p.step + 1) % 4;
-            p.last = Instant::now();
-            InvalidateRect(self.hwnd, null(), 0);
-        }
         if p.test.is_some() || (p.tab == 3 && p.last.elapsed().as_millis() >= 1000) {
             if let Some(e) = p.test.as_ref().and_then(|t| t.error()) {
                 p.error = e;
@@ -1578,7 +1565,6 @@ impl Ui {
             }
             let mut first = State {
                 me: Some("Deniz".into()),
-                welcome: Some(Default::default()),
                 active: 1,
                 ..State::default()
             };
@@ -1626,12 +1612,6 @@ impl Ui {
                 );
                 RestoreDC(dc, saved);
             }
-            GdiFlush();
-            std::fs::write(
-                format!("target/welcome-{w}.raw"),
-                std::slice::from_raw_parts(bits as *const u8, (w * h * 4) as usize),
-            )?;
-            first.welcome = None;
             for (id, name, text) in [
                 (1, "Deniz", "deneme"),
                 (2, "Deniz", "selam"),

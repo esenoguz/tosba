@@ -16,6 +16,7 @@ pub(super) struct Arena {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Layer {
     enemy: bool,
+    supporting: bool,
     world: bool,
     look: u8,
     active: bool,
@@ -269,10 +270,40 @@ impl Arena {
             loot: b.drops.iter().find(|d| d.0 == a.name).map(|d| d.1),
             ..p.rpg
         };
+        let center = anchor(b, area);
+        let level = crate::game::MOBS
+            .get(b.monster as usize)
+            .map_or(0, |m| u32::from(m.5));
         if !combat {
+            if b.max_hp > 0 && f.level > level + 2 && free && !p.talk && p.act.id == 0 {
+                // Watch for a beat, then turn away and carry on walking.
+                let start = if b.approach_at != 0 {
+                    b.approach_at
+                } else {
+                    b.at
+                };
+                let x = roam(a.seed, start, area).0;
+                let side = if x < center { -1 } else { 1 };
+                let age = if b.approach_at != 0 {
+                    time.saturating_sub(start).min(3000) as i32
+                } else {
+                    3000
+                };
+                let edge = if side < 0 {
+                    area.left + 44
+                } else {
+                    area.right - 44
+                };
+                a.x = x + (edge - x) * age.saturating_sub(500).max(0) / 2500;
+                p.left = if age < 500 { side > 0 } else { side < 0 };
+                p.rpg.walking = (500..3000).contains(&age);
+                p.fx = if age < 500 { Fx::Question } else { Fx::Zzz };
+                p.phase = (time / 125 % 8) as u8;
+            }
             return;
         }
-        let center = anchor(b, area);
+        let helping = f.level + 2 < level;
+        p.rpg.supporting = helping;
         let n = b.party.len().min(10) as i32;
         let count_left =
             (n * i32::from(if b.position == 0 { 500 } else { b.position }) + 500) / 1000;
@@ -302,13 +333,28 @@ impl Arena {
                 _ => 0,
             }
         };
-        let distance = (68 + rank * spacing - lunge).clamp(1, reach);
+        let distance = (68 + rank * spacing + if helping { 56 } else { -lunge }).clamp(1, reach);
         let goal = center + side * distance;
         p.dy = 0;
         if !active {
             let from = roam(a.seed, b.approach_at, area).0;
             let age = time.saturating_sub(b.approach_at).min(3000) as i32;
-            a.x = from + (goal - from) * age / 3000;
+            if helping {
+                let retreat = (from + if from < center { -75 } else { 75 })
+                    .clamp(area.left + 32, (area.right - 32).max(area.left + 32));
+                if age < 850 {
+                    a.x = from + (retreat - from) * age / 850;
+                    p.left = retreat < from;
+                    p.rpg.walking = true;
+                    p.dy = -((age / 100) % 4).min(4 - (age / 100) % 4) * 3;
+                    p.fx = Fx::Drop;
+                    p.phase = (age / 125) as u8;
+                    return;
+                }
+                a.x = retreat + (goal - retreat) * (age - 850) / 2150;
+            } else {
+                a.x = from + (goal - from) * age / 3000;
+            }
             p.left = goal < from;
             p.rpg.walking = true;
             return;
@@ -515,7 +561,12 @@ impl Layer {
         if !self.enemy {
             return None;
         }
-        crate::game::MOBS.get(self.skill as usize).map(|m| m.0)
+        use crate::game::MOBS;
+        use std::sync::OnceLock;
+        static LABELS: [OnceLock<String>; MOBS.len()] = [const { OnceLock::new() }; MOBS.len()];
+        let id = self.skill as usize;
+        let m = MOBS.get(id)?;
+        Some(LABELS[id].get_or_init(|| format!("Sv. {} · {}", m.5, m.0)))
     }
     fn monster(&self, c: &mut Canvas) {
         let t = self.tick as i32;
@@ -526,15 +577,32 @@ impl Layer {
         let tile = mob_tile(self.skill);
         let hit = self.damage > 0 && (3..=4).contains(&t);
         if self.health != 0 || t < 5 {
-            let size = if self.world {
-                98
-            } else if self.crit {
-                78
-            } else {
-                64
+            let level = crate::game::MOBS[tile].5;
+            let base = match tile {
+                63 => 60,
+                65 | 41 | 47 | 59 => 88,
+                103 | 124 | 191 | 199 => 80,
+                _ => match level {
+                    1..=3 => 34 + i32::from(level) * 3,
+                    4..=10 => 46,
+                    11..=30 => 52,
+                    31..=50 => 58,
+                    51..=70 => 64,
+                    71..=90 => 70,
+                    _ => 76,
+                },
             };
-            let img = art(tile, 0);
-            let (limits, foot) = equipment::ground(tile - 74 + 16, 64, img);
+            let size = (base
+                + if self.world {
+                    34
+                } else if self.crit {
+                    14
+                } else {
+                    0
+                })
+            .min(98);
+            let img = monster_art(tile);
+            let (limits, foot) = equipment::ground(tile + 16, 64, img);
             let y = 64 - (*foot as i32 * size + 63) / 64;
             let x0 = W / 2 - size / 2
                 + if hit {
@@ -599,47 +667,9 @@ impl Layer {
             self.monster(&mut c);
             return true;
         }
-        if self.active || self.costume {
-            return false;
-        }
-        let t = self.tick as i32;
-        if let Some((r, _, _)) = self.gear[14] {
-            for i in 0..6 {
-                c.star(
-                    30 * (i % 2 * 2 - 1),
-                    59 - (i * 13 + t * 4) % 50,
-                    3,
-                    rarity(r),
-                );
-            }
-        }
-        if let Some((r, _, _)) = self.gear[7] {
-            for i in 0..12 {
-                c.rect(-14 - i, 32 + i * 2, 21, 2, rarity(r));
-            }
-        }
-        if let Some((r, plus, _)) = self.gear[8] {
-            // Two fans of five feathers. Tips follow the common 8 Hz beat.
-            let lift = [0, 2, 5, 8, 9, 7, 4, 2][self.tick as usize % 8];
-            for _ in 0..2 {
-                for feather in (0..5).rev() {
-                    let length = 14 + i32::from(plus.min(10)) / 2 - 2 * feather;
-                    for j in 0..length {
-                        let x = 10 + j * 2;
-                        let y = 27 + feather * 4 - j * (17 + lift - feather * 3) / length;
-                        let h = 2 + (length - j).min(5);
-                        c.rect(x - 1, y - 1, 4, h + 2, INK);
-                        c.rect(x, y, 3, h, rarity(r));
-                        c.rect(x, y, 3, 2, WHITE);
-                    }
-                }
-                c.gem(17, 30, 3, rarity(r));
-                c.dir *= -1;
-            }
-        }
         false
     }
-    pub(super) fn front(&self, bits: &mut [u32], left: bool, base: i32, frame: usize) {
+    pub(super) fn front(&self, bits: &mut [u32], left: bool, base: i32) {
         let mut c = Canvas {
             bits,
             base,
@@ -648,68 +678,9 @@ impl Layer {
         let t = self.tick as i32;
         if let Some((id, evo)) = self.pet {
             self.draw_pet(&mut c, id, evo);
-            if !self.costume && !self.active && !matches!(frame, 4 | 7 | 10 | 11 | 13) {
-                for (index, (x, y, w, h)) in [
-                    (0, 9, 20, 3),
-                    (0, 38, 16, 7),
-                    (12, 43, 5, 5),
-                    (0, 49, 13, 4),
-                    (6, 56, 8, 5),
-                    (0, 0, 0, 0),
-                    (-14, 41, 8, 11),
-                    (0, 0, 0, 0),
-                    (0, 0, 0, 0),
-                    (0, 36, 4, 4),
-                    (-12, 46, 3, 3),
-                    (12, 46, 3, 3),
-                    (-16, 28, 3, 5),
-                    (-7, 47, 4, 5),
-                ]
-                .into_iter()
-                .enumerate()
-                {
-                    if w > 0
-                        && let Some((r, plus, _)) = self.gear[index]
-                    {
-                        c.rect(x - w / 2 - 1, y - 1, w + 2, h + 2, INK);
-                        c.rect(x - w / 2, y, w, h, rarity(r));
-                        c.rect(x - w / 2, y, w, 1, WHITE);
-                        if plus >= 5 {
-                            c.star(x, y, 3, GOLD);
-                        }
-                    }
-                }
-            }
-            if self.active {
-                if self.health > 0 {
-                    self.enchant(&mut c);
-                    self.procs(&mut c);
-                }
-            } else if !self.costume
-                && let Some((r, plus, kind)) = self.gear[5]
-            {
-                let x = 20
-                    + if self.active && (2..5).contains(&t) {
-                        6
-                    } else {
-                        0
-                    };
-                let len = 10 + plus.min(10) as i32 + kind as i32 % 5;
-                c.rect(x - 2, 40, 4, 12, INK);
-                c.rect(x - 6, 39, 12, 3, GOLD);
-                if self.class >= 2 {
-                    c.rect(x - 2, 39 - len, 4, len, rarity(r));
-                    c.gem(x, 39 - len, 6, rarity(r));
-                } else {
-                    for i in 0..len {
-                        c.rect(x + i / 2 - 2, 38 - i, 6, 1, INK);
-                        c.rect(x + i / 2 - 1, 38 - i, 4, 1, rarity(r));
-                        c.rect(x + i / 2 - 1, 38 - i, 1, 1, WHITE);
-                    }
-                }
-                if plus > 0 {
-                    c.star(x, 39 - len + (t * 3) % len, 3, WHITE);
-                }
+            if self.active && self.health > 0 {
+                self.enchant(&mut c);
+                self.procs(&mut c);
             }
         }
         if self.active {
@@ -729,6 +700,11 @@ impl Layer {
                 for i in -2..=2 {
                     c.star(i * 11, 57 - t * 7 - i.abs() * 4, 5, GOLD);
                 }
+            } else if self.supporting && self.damage > 0 && (1..=6).contains(&t) {
+                let x = 20 + t * 9;
+                let y = 34 - t * (7 - t);
+                c.star(x - 7, y, 2, MINT);
+                c.gem(x, y, 4, 0x72ecff);
             } else if (1..6).contains(&t) {
                 let k = self.skill.min(5) as i32;
                 let color = if self.skill == 255 {
@@ -835,7 +811,7 @@ mod tests {
         Battle {
             at,
             area: 5,
-            monster: 15,
+            monster: 65,
             boss: true,
             hp: 440,
             max_hp: 1600,
@@ -849,6 +825,7 @@ mod tests {
                         look: [1, 0, 2, 3][class as usize],
                         name: ["Arda", "Ada", "Emre", "Ece"][class as usize].into(),
                         class,
+                        level: 60,
                         hp: 80,
                         max_hp: 100,
                         skill: class,
@@ -901,12 +878,23 @@ mod tests {
     #[test]
     fn all_bestiary_and_hero_tiles_render() {
         let mut unique = std::collections::HashSet::new();
+        let mut images = std::collections::HashSet::new();
         for (id, m) in crate::game::MOBS.iter().enumerate() {
             assert!(unique.insert((m.1, m.4)));
+            assert!(
+                images.insert(monster_art(mob_tile(id as u8))),
+                "duplicate tile {id}"
+            );
             for t in 0..8 {
                 let tile = mob_tile(id as u8);
-                assert!((74..134).contains(&tile));
-                assert!(art(tile, 0).chunks_exact(4).filter(|p| p[3] != 0).count() > 180);
+                assert!(tile < crate::game::MOBS.len());
+                assert!(
+                    monster_art(tile)
+                        .chunks_exact(4)
+                        .filter(|p| p[3] != 0)
+                        .count()
+                        > 180
+                );
                 let mut buf = [0u32; (W * H) as usize];
                 assert!(
                     Layer {
@@ -1001,6 +989,42 @@ mod tests {
         }
     }
     #[test]
+    fn mixed_level_reactions_are_synchronized() {
+        let mut b = sample(1000);
+        b.position = 500;
+        b.approach_at = 1000;
+        let mut veteran = b.party.pop().unwrap();
+        veteran.level = 63;
+        b.spectators.push(veteran);
+        b.party[0].level = 57;
+        let area = RECT {
+            right: 1000,
+            ..Default::default()
+        };
+        let mut arena = Arena {
+            current: Some(b),
+            ..Default::default()
+        };
+        let now = Instant::now();
+        let mut low = Actor::new("Arda", false, &[], now);
+        let mut high = Actor::new("Ece", false, &[], now);
+        let mut p = low.pose(now, false, true, 160);
+        p.act.id = 0;
+        arena.style(1400, &mut low, &mut p, area, true);
+        assert!(p.rpg.supporting && p.fx == Fx::Drop && p.rpg.walking);
+        let mut q = high.pose(now, false, true, 160);
+        q.act.id = 0;
+        q.talk = false;
+        arena.style(2000, &mut high, &mut q, area, true);
+        assert!(!q.rpg.active && q.fx == Fx::Zzz);
+        arena.current.as_mut().unwrap().approach_at = 0;
+        arena.style(4000, &mut low, &mut p, area, true);
+        assert!(p.rpg.supporting && p.rpg.active && (low.x - 500).abs() > 100);
+        arena.current.as_mut().unwrap().party[0].level = 58;
+        arena.style(4000, &mut low, &mut p, area, true);
+        assert!(!p.rpg.supporting);
+    }
+    #[test]
     fn approach_and_social_share_costume() {
         let mut b = sample(1000);
         b.position = 740;
@@ -1055,10 +1079,10 @@ mod tests {
     #[test]
     fn desktop_silhouettes() {
         let mut sheet = Vec::new();
-        for id in 0..60 {
-            let img = art(74 + id, 0);
+        for id in 0..crate::game::MOBS.len() {
+            let img = monster_art(id);
             let (limits, foot) = equipment::ground(16 + id, 64, img);
-            assert!((30..=55).contains(foot));
+            assert!((30..=64).contains(foot), "tile {id} foot {foot}");
             for (i, px) in img.chunks_exact(4).enumerate() {
                 sheet.extend_from_slice(if i / 64 < limits[i % 64] as usize {
                     px

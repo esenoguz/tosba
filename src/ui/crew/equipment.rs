@@ -37,8 +37,17 @@ fn item(class: u8, slot: usize, level: u8, icon: bool) -> Sprite {
 // grass row of each column, keeping boot tips and paws at different heights.
 pub(super) fn ground(id: usize, w: usize, pixels: &[u8]) -> &'static ([u8; 64], usize) {
     use std::sync::OnceLock;
-    static LIMITS: [OnceLock<([u8; 64], usize)>; 76] = [const { OnceLock::new() }; 76];
+    static LIMITS: [OnceLock<([u8; 64], usize)>; 16 + crate::game::MOBS.len()] =
+        [const { OnceLock::new() }; 16 + crate::game::MOBS.len()];
     LIMITS[id].get_or_init(|| {
+        // Standalone sprites already have transparent feet and no turf.
+        if id >= 76 {
+            let foot = pixels
+                .chunks_exact(4)
+                .rposition(|px| px[3] != 0)
+                .map_or(0, |i| i / w + 1);
+            return ([64; 64], foot);
+        }
         let mut limits = [0u8; 64];
 
         for (x, limit) in limits.iter_mut().enumerate().take(w) {

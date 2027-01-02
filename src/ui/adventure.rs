@@ -629,7 +629,10 @@ impl View {
                     ("Saldırı", a.attack().to_string()),
                     ("Savunma", a.defense().to_string()),
                     ("Av", a.kills.to_string()),
-                    ("Bölge", AREAS[a.area as usize].to_string()),
+                    (
+                        "Bölge",
+                        AREAS[((a.hunt_level() - 1) / 10) as usize].to_string(),
+                    ),
                 ]
                 .into_iter()
                 .enumerate()
@@ -796,18 +799,18 @@ impl View {
                 }
             }
             2 => {
-                p.hint("Grup, seçilen en düşük seviyeli bölgede avlanır.");
+                p.hint("Av sırası kanalda döner. En fazla iki seviye geriye gidebilirsin.");
                 let start = p.pages(&mut self.page, AREAS.len(), 6);
                 for (i, name) in AREAS.iter().enumerate().skip(start).take(6) {
                     let lv = i as u32 * 10 + 1;
-                    let active = a.area as usize == i;
+                    let active = ((a.hunt_level() - 1) / 10) as usize == i;
                     p.row(
                         i - start,
                         6,
                         name,
-                        &format!("Seviye {} ve üzeri", lv),
-                        if a.level >= lv { TEXT } else { MUTED },
-                        (a.level >= lv).then_some((
+                        &format!("Seviye {} – {}", lv, lv + 9),
+                        if a.can_hunt_in(i as u8) { TEXT } else { MUTED },
+                        a.can_hunt_in(i as u8).then_some((
                             Hit::Send(Cmd::Area(i as u8)),
                             if active { "Seçili" } else { "Git" },
                         )),
@@ -1386,8 +1389,15 @@ impl View {
                 let start = p.pages(&mut self.page, MOBS.len(), 8);
                 let cw = (w - 10) / 2;
                 let ch = ((height - 166) / 4).min(104);
-                for (j, (id, m)) in (0..10)
-                    .flat_map(|z| MOBS.iter().enumerate().filter(move |(_, m)| m.2 == z))
+                static ORDER: std::sync::OnceLock<[usize; MOBS.len()]> = std::sync::OnceLock::new();
+                let order = ORDER.get_or_init(|| {
+                    let mut ids = std::array::from_fn(|i| i);
+                    ids.sort_unstable_by_key(|&i| (MOBS[i].5, i));
+                    ids
+                });
+                for (j, (id, m)) in order
+                    .iter()
+                    .map(|&id| (id, &MOBS[id]))
                     .skip(start)
                     .take(8)
                     .enumerate()
@@ -1395,10 +1405,9 @@ impl View {
                     let left = x + (j % 2) as i32 * (cw + 10);
                     let top = 110 + (j / 2) as i32 * (ch + 3);
                     panel(dc, rect(left, top, cw, ch), PANEL, 8);
-                    crew::portrait(
+                    crew::monster_portrait(
                         dc,
                         crew::mob_tile(id as u8),
-                        0,
                         left + 8,
                         top + (ch - 64) / 2,
                         64,
@@ -1414,9 +1423,9 @@ impl View {
                         f.small,
                         MUTED,
                         &format!(
-                            "#{:03} · {}{}",
-                            m.4,
-                            if m.3 { "Boss · " } else { "" },
+                            "Sv. {} · {}{}",
+                            m.5,
+                            if m.3 { "Özel · " } else { "" },
                             AREAS[m.2 as usize]
                         ),
                         rect(left + 82, top + ch / 2, cw - 90, 23),
