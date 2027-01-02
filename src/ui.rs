@@ -1962,6 +1962,10 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         }
         WM_HOTKEY if wp == handoff::HOTKEY as usize => ui.stop_handoff(),
         WM_TIMER if wp == 1 => {
+            if crate::upgrade::restarting() {
+                DestroyWindow(hwnd);
+                return 0;
+            }
             ui.handoff_tick();
             ui.preference_tick();
             ui.picker_tick();

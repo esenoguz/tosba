@@ -50,6 +50,12 @@ pub struct Monitor {
 }
 
 impl Monitor {
+    pub(crate) fn device_id(&self) -> String {
+        String::from_utf16_lossy(&self.device).trim_end_matches('\0').to_string()
+    }
+    pub(crate) fn handle(&self) -> HMONITOR {
+        self.handle as HMONITOR
+    }
     fn identify(handle: HMONITOR) -> Option<Self> {
         let mut info = MONITORINFOEXW::default();
         info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;

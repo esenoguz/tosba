@@ -4,6 +4,12 @@ Karakterin yoksa oturum açınca oluşturma ekranı otomatik açılır. Sınıf�
 
 Görev çubuğundaki karakterine çift tıkla veya Windows bildirim alanındaki Tosba simgesine sağ tıklayıp **Envanter** seç. **RPG’yi kapat** ile bu cihazda avı ve sosyal animasyonları birlikte durdurabilirsin. **RPG’yi aç** önceki ayarları geri getirir.
 
+Alt çubuktan envanter, yetenekler, lonca, lonca kasası, takas, sıralama, başarımlar ve masaüstü ayarlarını açabilirsin. Karakter yönetimi ve diğer macera seçenekleri **Envanter → Ayrıntılar** içinde. Lonca kasasında kırk göz var. Eşyayı seçerek karakterinde dene. Yöneticiler seçilen eşyayı çekebilir.
+
+**Masaüstü → Avatarların ekranı** satırındaki oklarla tek bir ekran seçebilirsin. Otomatik modda ana ekran Ekran 1 olarak sayılır. İkinci ekran varsa ekip orada başlar ve boşta kaldığında diğer ekranları sırayla ziyaret eder. Savaş ve yerdeki ödüller başlangıç ekranında kalır. Sabitlenen ekran ayrılırsa geçici olarak ana ekran kullanılır.
+
+Her yaratığın HP’si sabittir. Aynı seviyede orta ekipmanlı bir oyuncu için normal avın hedefi yaklaşık 60 saniye. Daha güçlü ekipman ve takım desteği avı hızlandırır. [100 seviye için ekipman, yaratık HP’si ve sınıf süreleri](DENGE.md).
+
 **Envanter penceresi → Masaüstü** bölümünden sosyal animasyonları ve bu cihazdaki otomatik avı bağımsız açıp kapatabilirsin. İkisi de başlangıçta açık. İkisini de kapatırsan karakterler görünmez. Aynı bölümde adları, üç saniyelik sohbet balonlarını, tam ekran görünürlüğünü ve gösterme kısayolunu ayarlayabilirsin. Otomatik boyut, karakterin bulunduğu monitörün Windows ölçeğini izler. İstersen %100, %125, %150, %175, %200 veya %250 seçebilirsin. Varsayılan kısayol **F8**. Bu kısayol yalnızca görünürlüğü değiştirir. **Avı durdur** hesap genelinde savaşı durdurur.
 
 Ayarlar → Karakterim bölümündeki kişilik ve arkadaşlık geçmişi RPG kahramanının sosyal tepkilerini belirler. Sınıf seçmeden önce başlangıç görünümünü, sonrasında kahramanın kendi ekipmanını görürsün. Özel mesajların içeriği balonlarda gösterilmez.

@@ -1280,7 +1280,7 @@ impl App {
         }
         let mut tick = tokio::time::interval(Duration::from_millis(10));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        let mut updates = tokio::time::interval(Duration::from_secs(3600));
+        let mut updates = tokio::time::interval(Duration::from_secs(300));
         updates.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut ping = tokio::time::interval(Duration::from_secs(3));
         ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);

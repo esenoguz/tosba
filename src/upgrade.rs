@@ -24,6 +24,16 @@ use windows_sys::Win32::Storage::FileSystem::{
 
 const CURRENT: &str = env!("CARGO_PKG_VERSION");
 static STATUS: Mutex<&str> = Mutex::new("Kontrol bekleniyor");
+static RESTART: AtomicBool = AtomicBool::new(false);
+pub fn restarting() -> bool {
+    RESTART.load(Ordering::Acquire)
+}
+pub fn finish() -> Result<()> {
+    if restarting() {
+        ensure!(apply(true)?, "İndirilen sürüm başlatılamadı");
+    }
+    Ok(())
+}
 static BUSY: AtomicBool = AtomicBool::new(false);
 static RUNNING: OnceLock<(PathBuf, [u32; 3])> = OnceLock::new();
 
@@ -112,7 +122,7 @@ pub fn offer(json: String) {
     let Some((exe, _)) = RUNNING.get() else {
         return;
     };
-    if BUSY.swap(true, Ordering::AcqRel) {
+    if restarting() || BUSY.swap(true, Ordering::AcqRel) {
         return;
     }
     report("Kontrol ediliyor…");
@@ -131,7 +141,10 @@ pub fn offer(json: String) {
     tokio::spawn(async move {
         let result = tokio::time::timeout(Duration::from_secs(120), stage(exe, &json)).await;
         report(match result {
-            Ok(Ok(true)) => "Yeniden açıldığında güncellenecek",
+            Ok(Ok(true)) => {
+                RESTART.store(true, Ordering::Release);
+                "Güncellendi, yeniden başlatılıyor…"
+            }
             Ok(Ok(false)) => "Güncel",
             _ => "Güncelleme başarısız",
         });

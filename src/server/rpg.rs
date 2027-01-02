@@ -2,6 +2,7 @@
 use super::{Reply, Result, Room, crew_ms, economy, json};
 use crate::game::{Battle, Fighter, Hero};
 use std::collections::HashMap;
+include!("mob_hp.rs");
 
 #[derive(Default)]
 pub(super) struct Engine {
@@ -256,11 +257,6 @@ impl Arena {
             self.prey_level
         };
         self.prey_level = level;
-        let size = seats
-            .iter()
-            .filter(|s| s.hero.level.abs_diff(level as u32) <= 2)
-            .count()
-            .max(1) as u32;
         self.area = area;
         self.turn = 0;
         self.wave = self.wave % 6 + 1;
@@ -281,16 +277,15 @@ impl Arena {
             second.0
         } as u8;
         self.alternate ^= bit;
-        let rank = u32::from(MOBS[self.monster as usize].5 - 1);
-        let base = 12 + rank * 36 / 10;
-        self.max_hp = base * (if boss { 11 } else { 8 }) * (4 + 3 * size) / 7;
-        // Ensure even well-equipped parties see at least one animation cycle.
-        self.max_hp = self
-            .max_hp
-            .max(3 * seats.iter().map(|s| s.hero.attack()).sum::<u32>());
-        if boss {
-            self.max_hp *= if self.world_boss { 3 } else { 2 };
-        }
+        let variant = usize::from(self.monster as usize == second.0);
+        let hp = MOB_HP[level as usize - 1][variant];
+        self.max_hp = if self.world_boss {
+            hp * 9 / 4
+        } else if boss {
+            hp * 3 / 2
+        } else {
+            hp
+        };
         self.hitters.clear();
         self.bonus = false;
         self.hp = self.max_hp;
@@ -782,13 +777,155 @@ mod tests {
         advance(&mut h, false, false);
         assert_eq!(h.area, 6);
     }
+    fn reference(level: u32, class: u8) -> Hero {
+        use crate::game::Item;
+        let mut h = Hero::new(class);
+        h.level = level;
+        h.pet_xp = if level >= 45 {
+            500
+        } else if level >= 14 {
+            100
+        } else {
+            0
+        };
+        // Start with weapon + chest. Fill armour first, then accessories.
+        let order = [5, 1, 4, 0, 2, 3, 6, 7, 9, 10, 12, 11, 8, 13, 14];
+        let pieces = match level {
+            1..=10 => 2 + level / 2,
+            11..=30 => 7 + (level - 10) / 5,
+            31..=62 => 11 + (level - 30) / 8,
+            _ => 15,
+        };
+        let (rarity, plus) = match level {
+            1..=2 => (0, 0),
+            3..=4 => (0, 1),
+            5..=7 => (1, 1),
+            8..=11 => (1, 2),
+            12..=16 => (2, 2),
+            17..=23 => (2, 3),
+            24..=31 => (2, 4),
+            32..=39 => (3, 4),
+            40..=49 => (3, 5),
+            50..=59 => (4, 5),
+            60..=69 => (4, 6),
+            70..=79 => (4, 7),
+            80..=89 => (5, 7),
+            90..=99 => (5, 8),
+            _ => (5, 9),
+        };
+        for &slot in &order[..pieces as usize] {
+            h.items.push(Item {
+                id: slot as u64 + 1,
+                slot,
+                rarity,
+                plus,
+                equipped: true,
+                ..Default::default()
+            });
+        }
+        assert_eq!(h.prepare_bag(), 0, "level {level}");
+        h.hp = h.max_hp();
+        h
+    }
+    fn seconds(base: &Hero, variant: usize, health: u32) -> u32 {
+        let mut h = base.clone();
+        let mut a = Arena::default();
+        a.alternate = (variant as u128) << (h.level - 1);
+        a.spawn(0, &[seat(1, &h)]);
+        a.max_hp = health;
+        a.hp = health;
+        for n in 0..200 {
+            let b = a.round(&[seat(1, &h)], 0);
+            if b.hp == 0 {
+                return n;
+            }
+            h.hp = b.party[0].hp;
+        }
+        panic!("fight did not resolve")
+    }
+    #[test]
+    fn fixed_hp_independent_of_party_and_gear() {
+        for level in 1..=100 {
+            let h = reference(level, 0);
+            let mut stronger = h.clone();
+            for it in &mut stronger.items {
+                it.plus = 10;
+                it.rarity = 6;
+            }
+            let mut solo = Arena::default();
+            let mut team = Arena::default();
+            for kind in 0..2 {
+                solo.spawn(0, &[seat(1, &h)]);
+                team.spawn(0, &[seat(1, &stronger), seat(2, &h)]);
+                assert_eq!(solo.max_hp, team.max_hp);
+                assert_eq!(solo.max_hp, MOB_HP[level as usize - 1][kind]);
+            }
+        }
+    }
+    #[test]
+    #[ignore = "Offline balance worksheet. No player data is used."]
+    fn spawn_health_worksheet() {
+        use std::io::Write;
+        let mut file = std::fs::File::create("balance.csv").unwrap();
+        for level in 1..=100 {
+            let h = reference(level, 0);
+            let hp = MOB_HP[level as usize - 1];
+            write!(
+                file,
+                "{level},{},{},{},{},{},{},{},{},{}",
+                h.items.len(),
+                h.items[0].rarity,
+                h.items[0].plus,
+                h.items[0].power(),
+                h.attack(),
+                h.defense(),
+                h.evolution(),
+                hp[0],
+                hp[1]
+            )
+            .unwrap();
+            for class in 0..4 {
+                let base = reference(level, class);
+                let mut total = 0;
+                for (v, life) in hp.into_iter().enumerate() {
+                    for _ in 0..64 {
+                        total += seconds(&base, v, life);
+                    }
+                }
+                write!(file, ",{:.2}", total as f64 / 128.).unwrap();
+            }
+            writeln!(file).unwrap();
+        }
+        for level in [30, 100] {
+            let mut h = reference(level, 1);
+            for it in &mut h.items {
+                if level == 100 {
+                    it.rarity = 6;
+                    it.plus = 10;
+                    it.kind = it.slot % 8;
+                } else {
+                    it.rarity = 4;
+                    it.plus = 4;
+                }
+            }
+            h.hp = h.max_hp();
+            assert_eq!(h.prepare_bag(), 0);
+            let total: u32 = (0..128)
+                .map(|_| seconds(&h, 0, MOB_HP[level as usize - 1][0]))
+                .sum();
+            println!(
+                "enhanced rogue level={level} seconds={:.2}",
+                total as f64 / 128.
+            );
+        }
+    }
     #[test]
     fn every_class_can_clear_six_waves_and_reach_the_first_boss() {
         for class in 0..4 {
             let mut h = Hero::new(class);
             let mut a = Arena::default();
             for wave in 1..=6 {
-                for turn in 1..=40 {
+                for turn in 1..=260 {
                     let b = a.round(&[seat(1, &h)], 0);
                     let f = &b.party[0];
                     assert_eq!(b.boss, wave == 6);
@@ -798,7 +935,7 @@ mod tests {
                         advance(&mut h, b.boss, false);
                         break;
                     }
-                    assert!(turn < 40);
+                    assert!(turn < 260);
                 }
             }
             assert_eq!((h.kills, h.bosses, h.level, h.pet_xp), (6, 1, 2, 10));
@@ -927,7 +1064,7 @@ mod tests {
     }
 
     #[test]
-    fn world_boss_is_every_third_regional_boss_and_scales_with_party() {
+    fn world_boss_is_every_third_regional_boss_with_fixed_health() {
         let h = Hero::new(0);
         let mut solo = Arena::default();
         let mut duo = Arena::default();
@@ -936,7 +1073,7 @@ mod tests {
             duo.spawn(0, &[seat(1, &h), seat(2, &h)]);
             assert_eq!(solo.world_boss, wave % 18 == 0);
             if solo.world_boss {
-                assert!(duo.world_boss && duo.max_hp > solo.max_hp);
+                assert!(duo.world_boss && duo.max_hp == solo.max_hp);
                 assert_eq!(crate::game::MOBS[duo.monster as usize].5, 1);
             }
         }

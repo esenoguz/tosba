@@ -42,6 +42,7 @@ enum Hit {
     Slot(u8, Option<u64>),
     Desktop(usize),
     Scale(u16),
+    Monitor(String),
 
     Close,
     Tab(usize),
@@ -87,7 +88,7 @@ impl View {
                 || a.hero.incarnation != p.hero.incarnation
                 || a.hero.class != p.hero.class
         }) {
-            self.reset(0);
+            self.reset(if p.hero.level == 0 { 0 } else { 3 });
         }
         if let Some(Cmd::Confirm(rev)) = self.ask.as_ref()
             && p.trade.as_ref().is_none_or(|t| t.revision != *rev)
@@ -316,6 +317,15 @@ impl Ui {
                 }
                 Hit::Look(look) => v.look = look,
                 Hit::Slot(..) | Hit::Bag(..) => v.item = 0,
+                Hit::Monitor(device) => {
+                    let mut cfg = (*settings::get()).clone();
+                    cfg.sprite_monitor = device;
+                    if let Err(e) = settings::save(cfg, &self.session_password.borrow()) {
+                        v.warning = e.to_string();
+                    } else {
+                        self.crew.borrow_mut().bounds_changed();
+                    }
+                }
                 Hit::Scale(value) => {
                     let mut cfg = (*settings::get()).clone();
                     cfg.sprite_scale = value;
@@ -477,12 +487,17 @@ impl View {
             .data
             .as_ref()
             .is_some_and(|d| d.space == s.active && (d.hero.level == 0 || self.creating));
-        let x = if create {
-            ((width - 816) / 2).max(20)
+        let x = ((width - 872) / 2).max(20);
+        let w = width - 2 * x;
+        let footer = if create {
+            0
+        } else if height >= 580 {
+            70
         } else {
-            ((width - 1024) / 2).max(0) + 188
+            44
         };
-        let w = (width - x - 20).min(816);
+        let tall = footer == 70;
+        let height = if tall { height - footer } else { height };
         let mut p = Painter {
             dc,
             f,
@@ -492,13 +507,6 @@ impl View {
             w,
             h: height,
         };
-        if !create {
-            panel(dc, rect(0, 0, x - 18, height), DOCK, 14);
-            p.label(f.heading, TEXT, "Tosba", rect(x - 166, 13, 79, 35));
-            let badge = rect(x - 92, 19, 47, 23);
-            panel(dc, badge, rgb(0x193931), 7);
-            draw(dc, f.small, MINT, "RPG", badge, LINE_TEXT | DT_CENTER);
-        }
         p.button(
             rect(x + w - 64, 14, 64, 34),
             if self.creating { "Geri" } else { "Kapat" },
@@ -540,43 +548,82 @@ impl View {
         let me = s.me.as_deref().unwrap_or("");
         let admin = matches!(s.role, Role::Owner | Role::Admin);
         if !create {
-            let mut y = 56;
-            for i in [3, 0, 1, 4, 5, 2, 11, 6, 7, 8, 9, 10, 12] {
-                let t = TABS[i];
-                if height >= 600 {
-                    if let Some(title) = match i {
-                        3 => Some("KARAKTER"),
-                        2 => Some("MACERA"),
-                        6 => Some("TOPLULUK"),
-                        12 => Some("AYARLAR"),
-                        _ => None,
-                    } {
-                        p.label(f.small, MUTED, title, rect(x - 165, y, 136, 25));
-                        y += 25;
+            let y = if tall { height } else { height - footer };
+            panel(dc, rect(10, y, width - 20, footer - 5), rgb(0x10131e), 13);
+            let tabs = [
+                (3, "\u{e7bf}"),
+                (1, "\u{e945}"),
+                (6, "\u{e716}"),
+                (7, "\u{e8b7}"),
+                (8, "\u{e8ab}"),
+                (9, "\u{e9d9}"),
+                (10, "\u{e735}"),
+                (12, "\u{e7f4}"),
+            ];
+            let stride = (width - 36) / 8;
+            for (k, (i, icon)) in tabs.into_iter().enumerate() {
+                let l = (width - 8 * stride) / 2 + k as i32 * stride;
+                let r = rect(l + 2, y + 5, stride - 4, footer - 15);
+                let selected = self.tab == i || i == 3 && matches!(self.tab, 0 | 2 | 4 | 5 | 11);
+                let hover = p.hot == Some(p.hits.len());
+                let color = if selected {
+                    MINT
+                } else if hover {
+                    TEXT
+                } else {
+                    MUTED
+                };
+                if selected || hover {
+                    panel(dc, r, if selected { rgb(0x183933) } else { FIELD }, 10);
+                }
+                if selected {
+                    panel(dc, rect(l + stride / 2 - 15, y + 5, 30, 3), MINT, 1);
+                }
+                if tall && (i == 3 || i == 7) {
+                    let cx = l + stride / 2;
+                    let cy = y + 22;
+                    let bg = if selected {
+                        rgb(0x183933)
+                    } else if hover {
+                        FIELD
+                    } else {
+                        rgb(0x10131e)
+                    };
+                    if i == 3 {
+                        panel(dc, rect(cx - 4, cy - 9, 8, 6), color, 3);
+                        panel(dc, rect(cx - 2, cy - 7, 4, 4), bg, 2);
+                        panel(dc, rect(cx - 8, cy - 6, 16, 14), color, 5);
+                        panel(dc, rect(cx - 6, cy - 4, 12, 10), bg, 3);
+                        panel(dc, rect(cx - 4, cy, 8, 4), color, 1);
+                    } else {
+                        panel(dc, rect(cx - 10, cy - 7, 20, 15), color, 4);
+                        panel(dc, rect(cx - 8, cy - 5, 16, 11), bg, 2);
+                        panel(dc, rect(cx - 8, cy - 2, 16, 2), color, 0);
+                        panel(dc, rect(cx - 2, cy - 2, 4, 5), color, 1);
                     }
+                } else if tall {
+                    draw(
+                        dc,
+                        f.symbols,
+                        color,
+                        icon,
+                        rect(l, y + 11, stride, 22),
+                        LINE_TEXT | DT_CENTER,
+                    );
                 }
-                let r = rect(x - 176, y, 148, 30);
-                y += 31;
-                if i == self.tab || p.hot == Some(p.hits.len()) {
-                    panel(dc, r, if i == self.tab { rgb(0x20453e) } else { FIELD }, 7);
-                }
-                p.label(
-                    f.strong,
-                    if i == self.tab { MINT } else { MUTED },
-                    t,
-                    rect(r.left + 12, r.top, 120, 33),
+                draw(
+                    dc,
+                    f.small,
+                    color,
+                    TABS[i],
+                    rect(l, if tall { y + 32 } else { y + 6 }, stride, 25),
+                    LINE_TEXT | DT_CENTER,
                 );
                 if i == 8 && data.trade.is_some() {
-                    panel(dc, rect(r.right - 18, r.top + 13, 7, 7), GOLD, 3);
+                    panel(dc, rect(l + stride - 16, y + 9, 7, 7), GOLD, 3);
                 }
                 p.hits.push((r, Hit::Tab(i)));
             }
-            p.button(
-                rect(x - 176, height - 43, 148, 30),
-                "Yenile",
-                Hit::Send(Cmd::Sync),
-                false,
-            );
         }
         if a.level > 0 && !create {
             p.label(
@@ -620,12 +667,14 @@ impl View {
                 "Bir sınıf seçerek ilk karakterini oluştur. Diğerlerini daha sonra açabilirsin."
             }
         };
-        p.label(
-            f.small,
-            if self.warning.is_empty() { MUTED } else { RED },
-            tip,
-            rect(x, height - 43, w, 38),
-        );
+        if create || tall {
+            p.label(
+                f.small,
+                if self.warning.is_empty() { MUTED } else { RED },
+                tip,
+                rect(x, height - 43, w, 38),
+            );
+        }
         if a.level == 0 && self.tab != 0 && self.tab != 11 && self.tab != 12 {
             p.hint("Önce Kahraman sekmesinden bir sınıf seç.");
             return;
@@ -691,6 +740,22 @@ impl View {
                         rect(l + 90, y, ww - 90, 32),
                         LINE_TEXT | DT_RIGHT,
                     );
+                }
+                if height >= 570 {
+                    let step = (ww - 12) / 2;
+                    for (j, i) in [4, 5, 2, 11].into_iter().enumerate() {
+                        p.button(
+                            rect(
+                                l + (j as i32 % 2) * (step + 8),
+                                391 + (j as i32 / 2) * 41,
+                                step,
+                                34,
+                            ),
+                            TABS[i],
+                            Hit::Tab(i),
+                            false,
+                        );
+                    }
                 }
                 let bw = (w - 16) / 3;
                 p.button(rect(x, height - 99, bw, 39), "Envanter", Hit::Tab(3), true);
@@ -864,150 +929,7 @@ impl View {
             }
 
             3 => p.inventory(a, &mut self.item, &mut self.page),
-            7 => {
-                let list = &g.vault;
-                if list.is_empty() {
-                    p.hint("Kasa boş. Envanterinden eşya bağışlayabilirsin.");
-                    return;
-                }
-                p.hint(&format!(
-                    "{} eşya  ·  Yöneticiler kasadan eşya çekebilir.",
-                    list.len()
-                ));
-                let start = p.pages(&mut self.page, list.len(), 7);
-                let selected = list[start..]
-                    .iter()
-                    .take(7)
-                    .find(|it| it.id == self.item)
-                    .unwrap_or(&list[start]);
-                self.item = selected.id;
-                let m = x + w / 2;
-                let mut it = selected;
-                for (i, obj) in list.iter().skip(start).take(7).enumerate() {
-                    let r = rect(x, 110 + i as i32 * 49, w / 2 - 8, 45);
-                    let selected = self.item == obj.id;
-                    if self.ask.is_none() && p.hot == Some(p.hits.len()) {
-                        it = obj;
-                    }
-                    panel(
-                        dc,
-                        r,
-                        if selected || p.hot == Some(p.hits.len()) {
-                            rgb(0x43485c)
-                        } else {
-                            PANEL
-                        },
-                        7,
-                    );
-                    p.label(
-                        f.strong,
-                        TINT[obj.rarity.min(6) as usize],
-                        &item_title(obj),
-                        rect(x + 49, r.top + 2, w / 2 - 64, 22),
-                    );
-                    p.label(
-                        f.small,
-                        MUTED,
-                        &format!(
-                            "{}   {}   {}",
-                            SLOTS[obj.slot.min(14) as usize],
-                            if obj.equipped { "Takılı" } else { "" },
-                            if obj.locked { "Kilitli" } else { "" }
-                        ),
-                        rect(x + 49, r.top + 23, w / 2 - 64, 19),
-                    );
-                    crew::item_icon(
-                        dc,
-                        a.class,
-                        obj,
-                        x + 9,
-                        r.top + 6,
-                        32,
-                        if selected || p.hot == Some(p.hits.len()) {
-                            0x43485c
-                        } else {
-                            0x2b2d31
-                        },
-                    );
-                    p.hits.push((r, Hit::Pick(obj.id)));
-                }
-                let ww = w / 2 - 28;
-                panel(dc, rect(m, 110, w / 2, 340), PANEL, 10);
-                let l = m + 14;
-                p.label(
-                    f.heading,
-                    TINT[it.rarity.min(6) as usize],
-                    &item_title(it),
-                    rect(l, 121, ww, 32),
-                );
-                p.label(
-                    f.small,
-                    TEXT,
-                    &format!(
-                        "{}   ·   {}   ·   Güç {}",
-                        RARITIES[it.rarity.min(6) as usize],
-                        SLOTS[it.slot.min(14) as usize],
-                        it.power()
-                    ),
-                    rect(l, 155, ww, 23),
-                );
-                p.label(f.small, GOLD, &comparison(a, it), rect(l, 180, ww, 23));
-                let id = it.id;
-                p.label(
-                    f.small,
-                    MUTED,
-                    &format!("İlk sahibi · {}", it.owner),
-                    rect(l, 391, ww, 22),
-                );
-                p.label(
-                    f.small,
-                    MUTED,
-                    &format!("Bulunuş · {}", found_date(it.found)),
-                    rect(l, 414, ww, 22),
-                );
-                if it.rarity == 6 {
-                    p.label(
-                        f.small,
-                        TINT[6],
-                        EFFECTS[it.kind as usize % 8],
-                        rect(l, 365, ww, 24),
-                    );
-                }
-                // Only selected items have actionable buttons. Preview follows pointer.
-                if it.id != self.item {
-                    p.label(
-                        f.strong,
-                        MINT,
-                        "İşlem yapmak için eşyaya tıkla.",
-                        rect(l, 222, ww, 35),
-                    );
-                    p.label(
-                        f.small,
-                        TEXT,
-                        &format!("Satış değeri · {} altın", it.price()),
-                        rect(l, 254, ww, 25),
-                    );
-                    crew::hero_portrait(
-                        dc,
-                        a,
-                        a.class,
-                        Some(it),
-                        l + (ww - 86) / 2,
-                        278,
-                        86,
-                        0x2b2d31,
-                    );
-                    return;
-                }
-                if admin {
-                    p.button(
-                        rect(l, 222, ww, 36),
-                        "Kasadan çek",
-                        Hit::Send(Cmd::Withdraw(id)),
-                        true,
-                    );
-                }
-            }
+            7 => p.vault(a, &g.vault, &mut self.item, admin),
             4 => {
                 p.hint(&format!("Açılan sandık   ·   {}", a.opened));
                 for (i, name) in CHESTS.iter().enumerate() {
@@ -1348,12 +1270,57 @@ impl View {
                         true,
                     );
                 }
-                p.label(
-                    f.small,
-                    MUTED,
-                    "İki seçeneği de kapatırsan karakterler masaüstünde görünmez.",
-                    rect(x, 437, w, 26),
+                let screens = crate::screen::monitors();
+                let selected = screens.iter().find(|m| m.device_id() == cfg.sprite_monitor);
+                let label = if cfg.sprite_monitor.is_empty() {
+                    if screens.len() > 1 {
+                        "Otomatik · Ekran 2 ve ekranlar arası geçiş".to_string()
+                    } else {
+                        "Otomatik · Tek ekran".to_string()
+                    }
+                } else if let Some(m) = selected {
+                    format!("Sadece {}  ·  {} × {}", m.name, m.width, m.height)
+                } else {
+                    "Seçilen ekran yok · Geçici olarak ana ekran".to_string()
+                };
+                let y = if tall { 451 } else { 394 };
+                let l = if tall { x } else { x + 195 };
+                let ww = w - (l - x);
+                p.label(f.strong, TEXT, "Avatarların ekranı", rect(l, y, ww, 22));
+                let prev = selected
+                    .and_then(|m| screens.iter().position(|v| v.name == m.name))
+                    .map_or(0, |i| i + 1);
+                let n = screens.len() + 1;
+                let key = |i: usize| {
+                    if i == 0 {
+                        String::new()
+                    } else {
+                        screens[i - 1].device_id()
+                    }
+                };
+                p.button(
+                    rect(l, y + 26, 38, 35),
+                    "‹",
+                    Hit::Monitor(key((prev + n - 1) % n)),
+                    false,
                 );
+                draw(
+                    dc,
+                    f.strong,
+                    MINT,
+                    &label,
+                    rect(l + 42, y + 26, ww - 84, 35),
+                    LINE_TEXT | DT_CENTER,
+                );
+                p.button(
+                    rect(l + ww - 38, y + 26, 38, 35),
+                    "›",
+                    Hit::Monitor(key((prev + 1) % n)),
+                    false,
+                );
+                if tall {
+                    p.label(f.small,MUTED,"Oklarla ekranı sabitle veya otomatik gezintiye dön. Seçilen ekran ayrılırsa ana ekran kullanılır.",rect(l,y+65,ww,30));
+                }
             }
             11 => {
                 p.hint(&format!(
@@ -1671,7 +1638,19 @@ impl Ui {
         {
             it.cell = Some(i as u8);
         }
-        data.guild.vault = data.hero.items.clone();
+        data.guild.vault = data
+            .hero
+            .items
+            .iter()
+            .skip(15)
+            .take(29)
+            .cloned()
+            .map(|mut it| {
+                it.id += 100;
+                it.cell = None;
+                it
+            })
+            .collect();
         v.update(data);
         self.bag.replace(View {
             open: true,
@@ -1688,7 +1667,7 @@ impl Ui {
             -30000,
             -30000,
             936,
-            620,
+            692,
             null_mut(),
             null_mut(),
             GetModuleHandleW(null()),
@@ -1697,6 +1676,47 @@ impl Ui {
         self.bag_hwnd.set(popup);
         self.bag_dpi.set(96);
         let mut valid = self.paint_inventory();
+        valid &= self
+            .bag
+            .borrow()
+            .hits
+            .iter()
+            .filter_map(|(_, h)| if let Hit::Tab(n) = h { Some(*n) } else { None })
+            .take(8)
+            .eq([3, 1, 6, 7, 8, 9, 10, 12]);
+        if std::env::var_os("SES_RENDER_PREFS").is_some() {
+            for (tab, path) in [(7, "vault"), (12, "settings")] {
+                self.bag.borrow_mut().reset(tab);
+                valid &= self.paint_inventory();
+                if tab == 7 {
+                    valid &= self
+                        .bag
+                        .borrow()
+                        .hits
+                        .iter()
+                        .filter(|(_, h)| matches!(h, Hit::Pick(_)))
+                        .count()
+                        == 29;
+                }
+                if tab == 12 {
+                    valid &= self
+                        .bag
+                        .borrow()
+                        .hits
+                        .iter()
+                        .filter(|(_, h)| matches!(h, Hit::Monitor(_)))
+                        .count()
+                        == 2;
+                }
+                std::fs::copy(
+                    "target/rpg-floating.raw",
+                    format!("target/rpg-{path}-wide.raw"),
+                )?;
+            }
+            self.bag.borrow_mut().reset(3);
+            self.bag.borrow_mut().item = 16;
+            valid &= self.paint_inventory();
+        }
         self.close_inventory();
         for i in 0..TABS.len() {
             v.reset(i);

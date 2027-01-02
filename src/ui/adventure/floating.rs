@@ -1,7 +1,7 @@
 //! Independent per-pixel alpha inventory. Never restores or repositions the chat window.
 use super::*;
 const WIDTH: i32 = 936;
-const HEIGHT: i32 = 620;
+const HEIGHT: i32 = 692;
 const SURFACE: u32 = 0x151827;
 const KEY: u32 = 0x010203;
 const CLASS: *const u16 = w!("Tosba.Inventory");

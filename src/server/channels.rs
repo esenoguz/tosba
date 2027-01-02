@@ -344,7 +344,7 @@ mod tests {
             c.drain();
         }
         let mut encounters = vec![];
-        for second in 1..=560 {
+        for second in 1..=850 {
             rpg::tick_at(&mut room, second * 1000)?;
             let mut scenes = Vec::new();
             for client in &mut clients {
@@ -394,7 +394,7 @@ mod tests {
             }
         }
         r.handle(1, Request::Game(Enable(false)))?;
-        for tick in 0..300 {
+        for tick in 0..420 {
             rpg::tick_at(&mut r, 1000 * (tick + 1))?;
             for a in &mut rx {
                 a.drain();

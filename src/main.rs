@@ -24,5 +24,7 @@ fn main() -> anyhow::Result<()> {
     if crate::upgrade::startup() {
         return Ok(());
     }
-    client::run()
+    client::run()?;
+    // Relaunch only after the old window has gone so the single-instance gate hands over cleanly.
+    upgrade::finish()
 }

@@ -5,6 +5,7 @@ mod conversation;
 mod equipment;
 mod motion;
 mod stage;
+mod travel;
 use motion::Fx;
 use settings::Settings;
 use std::time::{Duration, Instant};
@@ -26,6 +27,7 @@ pub(super) struct Crew {
     pressed: Option<(HWND, Instant)>,
     ground_frame: Option<(RECT, bool, bool)>,
     monitor_dpi: i32,
+    trip: travel::Trip,
     muted_warning: u64,
     scene: Option<crate::wire::Scene>,
     actors: Vec<Actor>,
@@ -60,6 +62,7 @@ struct Actor {
     name: String,
     local: bool,
     skin: usize,
+    projected: Option<(i32, i32, i32)>,
     window: HWND,
     seed: u32,
     x: i32,
@@ -105,6 +108,7 @@ impl Actor {
             name: name.to_owned(),
             local,
             skin,
+            projected: None,
             seed,
             window: null_mut(),
             x: i32::MIN,
@@ -631,6 +635,11 @@ fn in_call(members: &[Member], me: Option<&str>) -> bool {
         .any(|m| m.voice && Some(m.name.as_str()) == me)
 }
 impl Crew {
+    pub(super) fn bounds_changed(&mut self) {
+        self.bounds = None;
+        self.trip = Default::default();
+        self.last = None;
+    }
     pub(super) fn reset(&mut self) {
         *self = Self {
             clock: self.clock,
@@ -1025,35 +1034,13 @@ impl Crew {
                 .as_ref()
                 .is_none_or(|(_, stamp)| now.duration_since(*stamp) > Duration::from_millis(500))
         {
-            let mut monitor = MonitorFromWindow(owner, MONITOR_DEFAULTTONEAREST);
-            let mut info = MONITORINFO {
-                cbSize: size_of::<MONITORINFO>() as u32,
-                ..Default::default()
-            };
-            if !foreground.is_null() && foreground != owner {
-                let active = MonitorFromWindow(foreground, MONITOR_DEFAULTTONEAREST);
-                if active != monitor
-                    && GetMonitorInfoW(active, &mut info) != 0
-                    && fullscreen(foreground, info.rcMonitor)
-                {
-                    monitor = active;
-                }
-            }
-            if GetMonitorInfoW(monitor, &mut info) == 0 {
-                return;
-            }
+            let (info, dpi) = self.trip.refresh(now, &s.sprite_monitor, owner);
+            self.monitor_dpi = dpi;
             resized = self.bounds.is_none_or(|(old, _)| {
                 old.rcWork.bottom != info.rcWork.bottom
                     || old.rcWork.left != info.rcWork.left
                     || old.rcWork.right != info.rcWork.right
             });
-            let (mut dx, mut dy) = (96, 96);
-            self.monitor_dpi =
-                if GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dx, &mut dy) == 0 {
-                    dx as i32
-                } else {
-                    GetDpiForWindow(owner) as i32
-                };
             self.bounds = Some((info, now));
         }
         let info = self.bounds.unwrap().0;
@@ -1116,6 +1103,13 @@ impl Crew {
             .count()
             .max(1) as i32;
         let combat = self.arena.fighting();
+        let excursion = self.trip.route(
+            now,
+            combat || preview || full,
+            foreground,
+            s.crew_fullscreen,
+            s.sprite_scale,
+        );
         self.arena
             .draw_enemy(time, &self.actors, area, sharing, resized, surface);
         let lane = (area.right - area.left) / count;
@@ -1234,7 +1228,27 @@ impl Crew {
                 p.act.role = 0;
                 p.fx = Fx::Question;
             }
-            surface.present(a, p, old, resized, sharing, area.bottom);
+            let logical = a.x;
+            let (visiting, projected) = travel::project(area, logical, excursion, &mut p);
+            let (screen, bottom) = if visiting {
+                (
+                    self.trip.surface.as_mut().unwrap(),
+                    excursion.unwrap().0.bottom,
+                )
+            } else {
+                (&mut *surface, area.bottom)
+            };
+            let prior = a.projected.replace((projected, bottom, screen.dpi));
+            a.x = projected;
+            screen.present(
+                a,
+                p,
+                prior.map_or(i32::MIN, |v| v.0),
+                resized || prior.is_none_or(|v| v.1 != bottom || v.2 != screen.dpi),
+                sharing,
+                bottom,
+            );
+            a.x = logical;
         }
     }
 }

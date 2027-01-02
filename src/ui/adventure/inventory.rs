@@ -9,6 +9,175 @@ const RIGHT: [usize; 6] = [8, 7, 9, 12, 13, 6];
 const LOWER: [usize; 3] = [10, 14, 11];
 
 impl Painter<'_> {
+    pub(super) unsafe fn vault(
+        &mut self,
+        h: &Hero,
+        items: &[Item],
+        selected: &mut u64,
+        admin: bool,
+    ) {
+        let Self {
+            dc,
+            f,
+            x,
+            w,
+            h: height,
+            ..
+        } = *self;
+        let pitch = ((w - 290) / 8).min((height - 164) / 5).clamp(39, 69);
+        let col = 8 * pitch;
+        let l = x + col + 20;
+        let ww = w - col - 20;
+        self.label(
+            f.strong,
+            TEXT,
+            &format!("Ortak depo   ·   {} / 40", items.len()),
+            rect(x, 75, col, 26),
+        );
+        let mut focus = None;
+        if !items.iter().any(|it| it.id == *selected) {
+            *selected = items.first().map_or(0, |it| it.id);
+        }
+        for i in 0..40 {
+            let obj = items.get(i);
+            let r = rect(
+                x + i as i32 % 8 * pitch,
+                112 + i as i32 / 8 * pitch,
+                pitch - 5,
+                pitch - 5,
+            );
+            let hot = self.hot == Some(self.hits.len());
+            self.cell(h, i as u8, r, obj, None, *selected, None);
+            if let Some(it) = obj {
+                self.hits.last_mut().unwrap().1 = Hit::Pick(it.id);
+                if hot {
+                    focus = Some(it);
+                }
+            } else {
+                self.hits.pop();
+            }
+        }
+        if height >= 570 {
+            self.label(
+                f.small,
+                MUTED,
+                "Çantanda bir eşya seçip Lonca kasası düğmesiyle bağışlayabilirsin.",
+                rect(x, 120 + 5 * pitch, col, 28),
+            );
+        }
+        let bottom = height - 51;
+        panel(dc, rect(l, 75, ww, bottom - 75), DEEP, 12);
+        let Some(it) = focus.or_else(|| items.iter().find(|it| it.id == *selected)) else {
+            draw(
+                dc,
+                f.symbols,
+                MINT,
+                "\u{e8b7}",
+                rect(l, 186, ww, 40),
+                LINE_TEXT | DT_CENTER,
+            );
+            draw(
+                dc,
+                f.strong,
+                TEXT,
+                "Kasa boş",
+                rect(l, 234, ww, 32),
+                LINE_TEXT | DT_CENTER,
+            );
+            return;
+        };
+        let tint = TINT[it.rarity.min(6) as usize];
+        let size = (bottom - 276).min(207).min(ww - 24);
+        crew::hero_portrait(
+            dc,
+            h,
+            h.class,
+            Some(it),
+            l + (ww - size) / 2,
+            89,
+            size,
+            0x1e1f22,
+        );
+        let top = 92 + size;
+        for (n, (font, color, label)) in [
+            (f.strong, tint, item_title(it)),
+            (
+                f.small,
+                MUTED,
+                format!(
+                    "{}   ·   {}   ·   Güç {}",
+                    RARITIES[it.rarity as usize],
+                    SLOTS[it.slot as usize],
+                    it.power()
+                ),
+            ),
+            (f.small, TEXT, comparison(h, it)),
+            (
+                f.small,
+                if h.qualifies(it) { MINT } else { RED },
+                format!(
+                    "Sv. {}   ·   {} {}/{}",
+                    it.required_level(),
+                    if it.needs_attack() {
+                        "Saldırı"
+                    } else {
+                        "Savunma"
+                    },
+                    h.available_stat(it),
+                    it.required_stat()
+                ),
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            draw(
+                dc,
+                font,
+                color,
+                &label,
+                rect(l + 6, top + n as i32 * 26, ww - 12, 26),
+                LINE_TEXT | DT_CENTER,
+            );
+        }
+        if height >= 570 {
+            draw(
+                dc,
+                f.small,
+                MUTED,
+                &format!("İlk sahibi  ·  {}", it.owner),
+                rect(l + 6, top + 112, ww - 12, 26),
+                LINE_TEXT | DT_CENTER,
+            );
+            if it.rarity == 6 {
+                draw(
+                    dc,
+                    f.small,
+                    GOLD,
+                    EFFECTS[it.kind as usize % 8],
+                    rect(l + 6, top + 142, ww - 12, 38),
+                    WRAP | DT_CENTER,
+                );
+            }
+        }
+        let r = rect(l + 14, bottom - 51, ww - 28, 36);
+        if admin && it.id == *selected {
+            self.button(r, "Kasadan çek", Hit::Send(Cmd::Withdraw(it.id)), true);
+        } else {
+            draw(
+                dc,
+                f.small,
+                MUTED,
+                if admin {
+                    "Seçmek için eşyaya tıkla"
+                } else {
+                    "Yalnız yöneticiler çekebilir"
+                },
+                r,
+                LINE_TEXT | DT_CENTER,
+            );
+        }
+    }
     unsafe fn cell(
         &mut self,
         h: &Hero,
@@ -141,6 +310,12 @@ impl Painter<'_> {
             TEXT,
             &format!("{}   ·   Sv. {}", CLASSES[h.class as usize], h.level),
             rect(x + 13, 74, left - 22, 31),
+        );
+        self.button(
+            rect(x + left - 101, 74, 91, 29),
+            "Ayrıntılar",
+            Hit::Tab(0),
+            false,
         );
         let first = self.hits.len();
         for (i, slot) in LEFT.into_iter().chain(RIGHT).chain(LOWER).enumerate() {
