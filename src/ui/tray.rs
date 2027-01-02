@@ -5,7 +5,9 @@ const CALLBACK: u32 = WM_APP + 32;
 const OPEN_SES: i32 = 401;
 const EXIT_SES: i32 = 402;
 const WIDTH: i32 = 194;
-const HEIGHT: i32 = 98;
+const BAG_MENU: i32 = 403;
+const RPG_MENU: i32 = 404;
+const HEIGHT: i32 = 192;
 const ROW: i32 = 37;
 
 // Keep the native dialog message loop, keyboard traversal and accessible
@@ -110,7 +112,9 @@ unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         }
         for (id, top, label) in [
             (OPEN_SES, 7, w!("Tosba’yı aç")),
-            (EXIT_SES, 54, w!("Çıkış")),
+            (BAG_MENU, 54, w!("Envanter")),
+            (RPG_MENU, 101, w!("RPG")),
+            (EXIT_SES, 148, w!("Çıkış")),
         ] {
             let button = CreateWindowExW(
                 0,
@@ -152,7 +156,9 @@ unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             canvas(dc, menu.dpi);
             panel(dc, rect(0, 0, WIDTH + 1, HEIGHT + 1), LINE, 0);
             panel(dc, rect(1, 1, WIDTH - 2, HEIGHT - 2), DEEP, 9);
-            panel(dc, rect(13, 49, WIDTH - 26, 1), LINE, 0);
+            for y in [49, 143] {
+                panel(dc, rect(13, y, WIDTH - 26, 1), LINE, 0);
+            }
             RestoreDC(dc, saved);
             EndPaint(hwnd, &ps);
         }
@@ -176,7 +182,24 @@ unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             let (label, icon) = if exit {
                 ("Çıkış", "\u{e7e8}")
             } else {
-                ("Tosba’yı aç", "\u{e8a7}")
+                (
+                    if item.CtlID as i32 == RPG_MENU {
+                        if settings::get().rpg || settings::get().crew {
+                            "RPG’yi kapat"
+                        } else {
+                            "RPG’yi aç"
+                        }
+                    } else if item.CtlID as i32 == BAG_MENU {
+                        "Envanter"
+                    } else {
+                        "Tosba’yı aç"
+                    },
+                    match item.CtlID as i32 {
+                        BAG_MENU => "\u{e7bf}",
+                        RPG_MENU => "\u{e7e8}",
+                        _ => "\u{e8a7}",
+                    },
+                )
             };
             draw(
                 dc,
@@ -196,7 +219,12 @@ unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             );
             RestoreDC(dc, saved);
         }
-        WM_SETCURSOR if matches!(GetDlgCtrlID(wp as HWND), OPEN_SES | EXIT_SES) => {
+        WM_SETCURSOR
+            if matches!(
+                GetDlgCtrlID(wp as HWND),
+                OPEN_SES | BAG_MENU | RPG_MENU | EXIT_SES
+            ) =>
+        {
             let button = wp as HWND;
             if GetFocus() != button {
                 SetFocus(button);
@@ -208,7 +236,7 @@ unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             if id == IDOK {
                 id = GetDlgCtrlID(GetFocus());
             }
-            if matches!(id, OPEN_SES | EXIT_SES | IDCANCEL) {
+            if matches!(id, OPEN_SES | BAG_MENU | RPG_MENU | EXIT_SES | IDCANCEL) {
                 finish_menu(hwnd, id as isize);
             }
         }
@@ -296,6 +324,34 @@ impl Ui {
                         }
                         match show_menu(self.hwnd, pos) as i32 {
                             OPEN_SES | -1 => self.restore(),
+                            BAG_MENU => self.open_inventory(self.hwnd),
+                            RPG_MENU => {
+                                let mut cfg = (*settings::get()).clone();
+                                if cfg.rpg || cfg.crew {
+                                    cfg.rpg_resume = Some((cfg.rpg, cfg.crew));
+                                    cfg.rpg = false;
+                                    cfg.crew = false;
+                                } else {
+                                    (cfg.rpg, cfg.crew) =
+                                        cfg.rpg_resume.take().unwrap_or((true, true));
+                                }
+                                let enabled = cfg.rpg;
+                                let off = !cfg.crew && !enabled;
+                                if settings::save(cfg, &self.session_password.borrow()).is_ok() {
+                                    let _ = self
+                                        .bridge
+                                        .actions
+                                        .send(Action::Game(crate::game::Cmd::Desktop(enabled)));
+                                    if off {
+                                        if self.adventure.borrow().open {
+                                            self.close_adventure();
+                                        }
+                                        self.close_inventory();
+                                        self.crew.borrow_mut().reset();
+                                    }
+                                    InvalidateRect(self.hwnd, null(), 0);
+                                }
+                            }
                             EXIT_SES => {
                                 PostMessageW(self.hwnd, WM_CLOSE, 0, 0);
                             }

@@ -9,6 +9,7 @@ pub type Frame = [u32; WIDTH * HEIGHT];
 
 #[derive(Clone, Copy)]
 struct Sprite {
+    tint: Option<usize>,
     id: usize,
     w: usize,
     h: usize,
@@ -20,6 +21,7 @@ fn tile(id: usize) -> Sprite {
     let (w, h) = (header[4] as usize, header[5] as usize);
     Sprite {
         id,
+        tint: None,
         w,
         h,
         p: &ATLAS[start..start + 4 * w * h],
@@ -76,6 +78,39 @@ pub(super) fn ground(id: usize, w: usize, pixels: &[u8]) -> &'static ([u8; 64], 
         (limits, foot)
     })
 }
+#[test]
+fn starter_palette_has_distinct_hues() {
+    for slot in 0..15 {
+        let a = icon(0, slot, 0, 0, 0);
+        assert_ne!(a, icon(0, slot, 0, 1, 0), "slot {slot}");
+    }
+}
+fn dye(p: u32, tint: Option<usize>) -> u32 {
+    let Some(i) = tint else { return p };
+    let [b, g, r, a] = p.to_le_bytes();
+    let light = (r as u32 * 3 + g as u32 * 5 + b as u32 * 2) / 10;
+    if light < 38 || light > 233 || (i >= 8 && r.max(b).max(g) - r.min(b).min(g) > 47) {
+        return p;
+    }
+    let color: [u32; 3] = [
+        [74, 195, 255],
+        [246, 124, 88],
+        [55, 222, 175],
+        [189, 127, 255],
+        [255, 185, 58],
+        [99, 155, 255],
+        [251, 102, 150],
+        [159, 224, 93],
+    ][i % 8];
+    let [r, g, b] = color.map(|c| {
+        if light < 150 {
+            (c * light / 150) as u8
+        } else {
+            (c + (255 - c) * (light - 150) / 105) as u8
+        }
+    });
+    u32::from_le_bytes([b, g, r, a])
+}
 impl Sprite {
     fn blit(&self, dst: &mut Frame, center: i32, y: i32, flip: bool) {
         let body = self.id < 16;
@@ -102,14 +137,14 @@ impl Sprite {
                 }
                 let x = left + if flip { self.w - 1 - i } else { i } as i32;
                 if let Some(d) = line.get_mut(x as usize) {
-                    *d = u32::from_le_bytes(px.try_into().unwrap())
+                    *d = dye(u32::from_le_bytes(px.try_into().unwrap()), self.tint)
                 }
             }
         }
     }
 }
 
-pub fn icon(class: u8, slot: u8, level: u8, bg: u32) -> [u32; 1024] {
+pub fn icon(class: u8, slot: u8, level: u8, kind: u8, bg: u32) -> [u32; 1024] {
     let mut out = [bg; 1024];
     if slot < 15 {
         for (dst, p) in out
@@ -117,7 +152,10 @@ pub fn icon(class: u8, slot: u8, level: u8, bg: u32) -> [u32; 1024] {
             .zip(item(class, slot as usize, level, true).p.chunks_exact(4))
         {
             if p[3] != 0 {
-                *dst = u32::from_le_bytes(p.try_into().unwrap())
+                *dst = dye(
+                    u32::from_le_bytes(p.try_into().unwrap()),
+                    Some((slot as usize + kind as usize) % 8 + 8 * usize::from(level > 1)),
+                )
             }
         }
     }
@@ -128,7 +166,13 @@ pub fn compose(dst: &mut Frame, class: u8, look: u8, gear: &Gear, tick: u8) {
     let class = class.min(3);
     let body = tile((look & 3) as usize * 4 + class as usize);
     // Anchors are relative to the center of the boots, independent of gear.
-    let get = |slot: usize| gear[slot].map(|(_, level, _)| item(class, slot, level, false));
+    let get = |slot: usize| {
+        gear[slot].map(|(_, level, kind)| {
+            let mut t = item(class, slot, level, false);
+            t.tint = Some((slot + kind as usize) % 8 + 8 * usize::from(level > 1));
+            t
+        })
+    };
     let flap = [0, 1, 2, 3, 3, 2, 1, 0][tick as usize % 8];
     if let Some(a) = get(14) {
         a.blit(dst, 0, 51 - a.h as i32 / 2, false)
@@ -218,7 +262,7 @@ mod tests {
                         "unchanged slot {slot} +{plus} class {class}"
                     );
                     assert!(
-                        icons.insert(fingerprint(&icon(class, slot as u8, plus, 0))),
+                        icons.insert(fingerprint(&icon(class, slot as u8, plus, 0, 0))),
                         "duplicate icon {slot} +{plus}"
                     );
                 }

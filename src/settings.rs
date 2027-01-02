@@ -29,6 +29,8 @@ pub struct Settings {
     pub tray: bool,
     pub minimize_on_close: bool,
     pub personality: u8,
+    #[serde(default)]
+    pub rpg_resume: Option<(bool, bool)>,
     pub crew: bool,
     pub rpg: bool,
     pub sprite_scale: u16,
@@ -76,6 +78,7 @@ impl Default for Settings {
             tray: true,
             minimize_on_close: true,
             personality: 5,
+            rpg_resume: None,
             crew: true,
             rpg: true,
             sprite_scale: 0,

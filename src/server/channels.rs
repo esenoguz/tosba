@@ -278,6 +278,56 @@ mod tests {
     }
 
     #[test]
+    fn bag_pages_requirements_and_persistence() -> Result<()> {
+        use crate::game::{Cmd, Item};
+        let (mut r, _rx) = fixture()?;
+        for c in [Cmd::Sync, Cmd::Class(0)] {
+            r.handle(0, Request::Game(c))?;
+        }
+        let h = r.members.get_mut(&0).unwrap().hero.as_mut().unwrap();
+        h.items = vec![
+            Item {
+                id: 11,
+                slot: 5,
+                plus: 4,
+                ..Default::default()
+            },
+            Item {
+                id: 12,
+                slot: 5,
+                ..Default::default()
+            },
+        ];
+        h.prepare_bag();
+        for c in [
+            Cmd::MoveItem(11, 119),
+            Cmd::MoveItem(12, 119),
+            Cmd::MoveItem(11, 120),
+            Cmd::Equip(11),
+        ] {
+            r.handle(0, Request::Game(c))?;
+        }
+        let h = r.members.get_mut(&0).unwrap().hero.as_mut().unwrap();
+        assert_eq!(h.items[0].cell, Some(1));
+        assert_eq!(h.items[1].cell, Some(119));
+        assert!(!h.items[0].equipped);
+        h.level = 5;
+        r.handle(0, Request::Game(Cmd::Equip(11)))?;
+        let h = r.members.get_mut(&0).unwrap().hero.as_mut().unwrap();
+        assert!(!h.items[0].equipped);
+        h.level = 8;
+        r.handle(0, Request::Game(Cmd::Equip(11)))?;
+        assert!(r.members[&0].hero.as_ref().unwrap().items[0].equipped);
+        r.handle(0, Request::Game(Cmd::MoveItem(11, 90)))?;
+        economy::logout(&mut r, 0);
+        r.members.get_mut(&0).unwrap().hero = None;
+        r.handle(0, Request::Game(Cmd::Sync))?;
+        let h = r.members[&0].hero.as_ref().unwrap();
+        assert_eq!(h.items[0].cell, Some(90));
+        assert_eq!(h.items[1].cell, Some(119));
+        Ok(())
+    }
+    #[test]
     fn mixed_levels_share_the_scene_but_not_unearned_rewards() -> Result<()> {
         use crate::game::{Cmd, MOBS};
         let (mut room, mut clients) = fixture()?;

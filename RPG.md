@@ -2,7 +2,9 @@
 
 Karakterin yoksa oturum açınca oluşturma ekranı otomatik açılır. Sınıfı, cinsiyeti ve stili seçip **Oluştur** düğmesine bas. Bu seçimler karakterin ömrü boyunca sabit kalır. Silmeyi onaylarsan seviye ve deneyim sıfırlanır, takılı parçalar çantaya döner. Eşyalar, altın, kristaller ve sandıklar yeni karaktere geçer. Warrior, Rogue, Mage ve Priest için birer karakter açabilirsin. Karakter değiştirince kendi seviyesi, XP’si, yetenekleri, çantası, ekipmanı, yoldaşları ve parası yüklenir. Mevcut kayıt aktif sınıfa aittir. Yeni sınıflar 1. seviyede başlar. Takas açıkken önce takası tamamla veya iptal et. Oturumun açıkken kahramanın görev çubuğunda dolaşır. Ses kanalına girersen arkadaşlarınla, çıkarsan tek başına avlanırsın. Özel mesajlara veya başka bir sunucunun sohbetine bakmak grup avını kesmez. Tek kişilik av loncaya deneyim kazandırmaz.
 
-**RPG → Masaüstü** bölümünden sosyal animasyonları ve bu cihazdaki otomatik avı bağımsız açıp kapatabilirsin. İkisi de başlangıçta açık. İkisini de kapatırsan karakterler görünmez. Aynı bölümde adları, üç saniyelik sohbet balonlarını, tam ekran görünürlüğünü ve gösterme kısayolunu ayarlayabilirsin. Otomatik boyut, karakterin bulunduğu monitörün Windows ölçeğini izler. İstersen %100, %125, %150, %175, %200 veya %250 seçebilirsin. Varsayılan kısayol **F8**. Bu kısayol yalnızca görünürlüğü değiştirir. **Avı durdur** hesap genelinde savaşı durdurur.
+Görev çubuğundaki karakterine çift tıkla veya Windows bildirim alanındaki Tosba simgesine sağ tıklayıp **Envanter** seç. **RPG’yi kapat** ile bu cihazda avı ve sosyal animasyonları birlikte durdurabilirsin. **RPG’yi aç** önceki ayarları geri getirir.
+
+**Envanter penceresi → Masaüstü** bölümünden sosyal animasyonları ve bu cihazdaki otomatik avı bağımsız açıp kapatabilirsin. İkisi de başlangıçta açık. İkisini de kapatırsan karakterler görünmez. Aynı bölümde adları, üç saniyelik sohbet balonlarını, tam ekran görünürlüğünü ve gösterme kısayolunu ayarlayabilirsin. Otomatik boyut, karakterin bulunduğu monitörün Windows ölçeğini izler. İstersen %100, %125, %150, %175, %200 veya %250 seçebilirsin. Varsayılan kısayol **F8**. Bu kısayol yalnızca görünürlüğü değiştirir. **Avı durdur** hesap genelinde savaşı durdurur.
 
 Ayarlar → Karakterim bölümündeki kişilik ve arkadaşlık geçmişi RPG kahramanının sosyal tepkilerini belirler. Sınıf seçmeden önce başlangıç görünümünü, sonrasında kahramanın kendi ekipmanını görürsün. Özel mesajların içeriği balonlarda gösterilmez.
 
@@ -48,11 +50,15 @@ Bağ puanı birlikte geçirilen sesli sohbet süresinden ve karşılıklı konu�
 
 Görev çubuğundaki kendi karakterine çift tıklayarak ayrı envanter penceresini aç. Yarı saydam pencere o monitörün solunda dikey olarak ortalanır. Ekipman değiştikçe önizleme yenilenir. Esc ile kapatabilirsin.
 
-Silinenin yerine açılanlar dışında her yeni karakter iki takılı eşya, 100 altın ve üç sandıkla başlar. Çantada 60 eşyalık yer, 15 ekipman yuvası ve yedi nadirlik vardır.
+Silinenin yerine açılanlar dışında her yeni karakter iki takılı eşya, 100 altın ve üç sandıkla başlar. Çantanın beş sayfasında 24’er göz var. Takılı eşyalar dahil 120 eşya taşıyabilirsin. Bir eşyayı boş göze taşıyabilir, başka bir eşyayla yer değiştirebilir veya sayfa numarasına bırakarak o sayfanın ilk boş gözüne gönderebilirsin. Düzenin karakterinle kaydedilir.
+
+Kırmızı ünlemli eşyanın üstüne gelerek gereken seviyeyi ve saldırı ya da savunmayı görebilirsin. Değiştirilecek eşyanın katkısı bu hesapta sayılmaz. Koşulları artık sağlamayan ekipman otomatik olarak çantaya döner.
+
+Nadirlik sırasıyla başlangıç gereksinimleri 1, 2, 5, 12, 24, 40 ve 60. Geliştirme seviyesi karesinin dörtte biri aşağı yuvarlanarak bu sayıya eklenir. Örneğin +5 Rare zırh için en az 11. seviye ve 16 savunma gerekir. Aynı yuvadaki zırhın katkısı çıkarıldığı için karttaki kullanılabilir savunma toplamdan düşük olabilir.
 
 ### Ortak ganimet
 
-Yaratığa hasar veren karakterler aynı kutuyu görür. Sadece ses kanalında bulunmak hak vermez. Kutuyu tıklayarak veya RPG → Sandıklar → Ganimet kutuları üzerinden aç. Kutuyu görüntülemek ödül ayırmaz. Her satırın yanındaki **Al** düğmesi o ödülü ilk başarılı alıcıya verir. Altın, kristal, sandık ve ekipman ayrı alınır. XP ve av sayısı savaşta işlenir. Çantan doluysa eşya kutuda kalır ve başka bir hak sahibi alabilir.
+Yaratığa hasar veren karakterler aynı kutuyu görür. Sadece ses kanalında bulunmak hak vermez. Görev çubuğundaki kutuya tıkla. Üstünde görünen simgeli ödüllerden istediğine tıkla. Her ödül onu ilk alan oyuncuya gider. Kutuyu tekrar tıklarsan liste kapanır, kalan ödüller yerinde durur. Altın, kristal, sandık ve ekipman ayrı alınır. XP ve av sayısı savaşta işlenir. Çantan doluysa eşya kutuda kalır ve başka bir hak sahibi alabilir.
 
 Kutuların konumu ve kalan içeriği sunucuda saklanır. Uygulamayı kapatınca silinmez. Aynı konumdaki kutular sayıyla gösterilir, önce en eskisi açılır. Hak sahibi karaktere geri döndüğünde hâlâ alınmamış ödülleri görebilirsin.
 

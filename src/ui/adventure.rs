@@ -4,7 +4,7 @@ mod inventory;
 use crate::game::*;
 
 const GOLD: u32 = rgb(0xffce79);
-const TINT: [u32; 7] = [
+pub(super) const TINT: [u32; 7] = [
     TEXT,
     MINT,
     rgb(0x78baff),
@@ -38,11 +38,11 @@ const ROLES: [&str; 4] = [
 enum Hit {
     Roster,
     Look(u8),
-    Bag(Option<u64>),
+    Bag(u8, Option<u64>),
     Slot(u8, Option<u64>),
     Desktop(usize),
     Scale(u16),
-    Loot(i64),
+
     Close,
     Tab(usize),
     Page(usize),
@@ -63,13 +63,16 @@ pub(super) struct View {
     warning: String,
     page: usize,
     item: u64,
-    loot: Option<i64>,
+    drag_pos: Option<(i32, i32)>,
     ask: Option<Cmd>,
     hits: Vec<(RECT, Hit)>,
     hot: Option<usize>,
 }
 
 impl View {
+    pub(super) fn hero(&self) -> Option<&Hero> {
+        self.data.as_ref().map(|p| &p.hero)
+    }
     pub(super) fn ground(&self) -> &[GroundLoot] {
         self.data.as_ref().map_or(&[], |p| p.ground.as_slice())
     }
@@ -101,7 +104,7 @@ impl View {
         self.creating = false;
         self.drag = None;
         self.look = 0;
-        self.loot = None;
+        self.drag_pos = None;
         self.item = 0;
         self.page = 0;
         self.ask = None;
@@ -116,7 +119,14 @@ impl View {
 }
 impl Ui {
     pub(super) unsafe fn adventure_binding(&self, key: u32) -> bool {
-        let mut v = self.adventure.borrow_mut();
+        self.bind_rpg(key, false)
+    }
+    unsafe fn bind_rpg(&self, key: u32, quick: bool) -> bool {
+        let mut v = if quick {
+            self.bag.borrow_mut()
+        } else {
+            self.adventure.borrow_mut()
+        };
         if !v.binding {
             return false;
         }
@@ -133,30 +143,16 @@ impl Ui {
                 v.warning = e.to_string();
             }
         }
-        InvalidateRect(self.hwnd, null(), 0);
+        InvalidateRect(
+            if quick {
+                self.bag_hwnd.get()
+            } else {
+                self.hwnd
+            },
+            null(),
+            0,
+        );
         true
-    }
-    pub(super) unsafe fn open_loot(&self, id: i64) {
-        if self.prefs.borrow().is_some() || self.state.borrow().me.is_none() {
-            return;
-        }
-        self.restore();
-        self.open_adventure();
-        let mut v = self.adventure.borrow_mut();
-        v.reset(4);
-        v.loot = Some(id);
-    }
-    pub(super) unsafe fn open_adventure(&self) {
-        {
-            let mut v = self.adventure.borrow_mut();
-            v.open = true;
-            v.reset(0);
-        }
-        self.presence_menu.set(false);
-        self.layout();
-        SetFocus(self.hwnd);
-        let _ = self.bridge.actions.send(Action::Game(Cmd::Sync));
-        InvalidateRect(self.hwnd, null(), 0);
     }
     pub(super) unsafe fn close_adventure(&self) {
         if self.adventure.borrow_mut().drag.take().is_some() {
@@ -195,6 +191,14 @@ impl Ui {
         let x = lp as i16 as i32 * 96 / dpi;
         let y =
             (lp >> 16) as i16 as i32 * 96 / dpi - if quick { 0 } else { self.chrome.get().inset() };
+        if msg == WM_MOUSEMOVE && v.drag.is_some() && GetCapture() != hwnd {
+            v.drag = None;
+            InvalidateRect(hwnd, null(), 0);
+        }
+        if msg == WM_MOUSEMOVE && v.drag.is_some() {
+            v.drag_pos = Some((x, y));
+            InvalidateRect(hwnd, null(), 0);
+        }
         if msg == WM_LBUTTONUP
             && let Some(id) = v.drag.take()
         {
@@ -208,8 +212,26 @@ impl Ui {
                     Some(Hit::Slot(slot, _)) if !it.equipped && it.slot == slot => {
                         let _ = self.bridge.actions.send(Action::Game(Cmd::Equip(id)));
                     }
-                    Some(Hit::Bag(_)) if it.equipped => {
-                        let _ = self.bridge.actions.send(Action::Game(Cmd::Equip(id)));
+                    Some(Hit::Bag(n, _)) if it.cell != Some(n) => {
+                        let _ = self.bridge.actions.send(Action::Game(Cmd::MoveItem(id, n)));
+                    }
+                    Some(Hit::Page(page)) => {
+                        let first = page * BAG_PAGE;
+                        if let Some(n) = (first..first + BAG_PAGE).find(|&n| {
+                            !v.hero()
+                                .unwrap()
+                                .items
+                                .iter()
+                                .any(|o| o.cell == Some(n as u8))
+                        }) {
+                            let _ = self
+                                .bridge
+                                .actions
+                                .send(Action::Game(Cmd::MoveItem(id, n as u8)));
+                            v.page = page;
+                        } else {
+                            v.warning = "Bu sayfa dolu.".into();
+                        }
                     }
                     Some(Hit::Slot(slot, _)) if slot != it.slot => {
                         v.warning = "Bu eşya o yuvaya takılamaz.".into()
@@ -229,12 +251,13 @@ impl Ui {
         {
             let target = v.hits[i].1.clone();
             match target {
-                Hit::Slot(_, Some(id)) | Hit::Bag(Some(id)) => {
+                Hit::Slot(_, Some(id)) | Hit::Bag(_, Some(id)) => {
                     v.item = id;
                     v.warning.clear();
                     if msg == WM_LBUTTONDBLCLK {
                         let _ = self.bridge.actions.send(Action::Game(Cmd::Equip(id)));
                     } else {
+                        v.drag_pos = None;
                         v.drag = Some(id);
                         SetCapture(hwnd);
                     }
@@ -261,7 +284,9 @@ impl Ui {
         let hit = if msg == WM_MOUSEWHEEL {
             let forward = ((wp >> 16) as i16) < 0;
             v.hits.iter().find_map(|(_, hit)| match hit {
-                Hit::Page(n) if (*n > v.page) == forward => Some(hit.clone()),
+                Hit::Page(n) if (forward && *n == v.page + 1) || (!forward && *n + 1 == v.page) => {
+                    Some(hit.clone())
+                }
                 _ => None,
             })
         } else {
@@ -290,11 +315,7 @@ impl Ui {
                     v.creating = true;
                 }
                 Hit::Look(look) => v.look = look,
-                Hit::Slot(..) | Hit::Bag(_) => v.item = 0,
-                Hit::Loot(id) => {
-                    v.reset(4);
-                    v.loot = Some(id);
-                }
+                Hit::Slot(..) | Hit::Bag(..) => v.item = 0,
                 Hit::Scale(value) => {
                     let mut cfg = (*settings::get()).clone();
                     cfg.sprite_scale = value;
@@ -472,8 +493,11 @@ impl View {
             h: height,
         };
         if !create {
-            panel(dc, rect(0, 0, x - 18, height), DOCK, 0);
-            p.label(f.heading, GOLD, "Tosba RPG", rect(x - 166, 13, 144, 35));
+            panel(dc, rect(0, 0, x - 18, height), DOCK, 14);
+            p.label(f.heading, TEXT, "Tosba", rect(x - 166, 13, 79, 35));
+            let badge = rect(x - 92, 19, 47, 23);
+            panel(dc, badge, rgb(0x193931), 7);
+            draw(dc, f.small, MINT, "RPG", badge, LINE_TEXT | DT_CENTER);
         }
         p.button(
             rect(x + w - 64, 14, 64, 34),
@@ -496,8 +520,6 @@ impl View {
                 } else {
                     "İlk karakterini oluştur"
                 }
-            } else if self.loot.is_some() {
-                "Ortak ganimet"
             } else {
                 TABS[self.tab]
             },
@@ -518,14 +540,29 @@ impl View {
         let me = s.me.as_deref().unwrap_or("");
         let admin = matches!(s.role, Role::Owner | Role::Admin);
         if !create {
-            for (i, t) in TABS.iter().enumerate() {
-                let r = rect(x - 176, 56 + i as i32 * 31, 148, 30);
+            let mut y = 56;
+            for i in [3, 0, 1, 4, 5, 2, 11, 6, 7, 8, 9, 10, 12] {
+                let t = TABS[i];
+                if height >= 600 {
+                    if let Some(title) = match i {
+                        3 => Some("KARAKTER"),
+                        2 => Some("MACERA"),
+                        6 => Some("TOPLULUK"),
+                        12 => Some("AYARLAR"),
+                        _ => None,
+                    } {
+                        p.label(f.small, MUTED, title, rect(x - 165, y, 136, 25));
+                        y += 25;
+                    }
+                }
+                let r = rect(x - 176, y, 148, 30);
+                y += 31;
                 if i == self.tab || p.hot == Some(p.hits.len()) {
-                    panel(dc, r, if i == self.tab { rgb(0x414558) } else { FIELD }, 7);
+                    panel(dc, r, if i == self.tab { rgb(0x20453e) } else { FIELD }, 7);
                 }
                 p.label(
                     f.strong,
-                    if i == self.tab { TEXT } else { MUTED },
+                    if i == self.tab { MINT } else { MUTED },
                     t,
                     rect(r.left + 12, r.top, 120, 33),
                 );
@@ -572,6 +609,8 @@ impl View {
             &data.log
         } else if !settings::get().rpg {
             "Bu cihazda otomatik av kapalı."
+        } else if self.tab == 3 {
+            "Sürükleyerek taşı   ·   Çift tıklayarak kuşan ya da çıkar   ·   Tekerlekle sayfa değiştir"
         } else if a.enabled {
             "Tek başına veya ses kanalında ekibinle avlanırsın. Canavarlar 3–4 dakikada bir gelir."
         } else {
@@ -581,7 +620,12 @@ impl View {
                 "Bir sınıf seçerek ilk karakterini oluştur. Diğerlerini daha sonra açabilirsin."
             }
         };
-        p.label(f.small, GOLD, tip, rect(x, height - 43, w, 38));
+        p.label(
+            f.small,
+            if self.warning.is_empty() { MUTED } else { RED },
+            tip,
+            rect(x, height - 43, w, 38),
+        );
         if a.level == 0 && self.tab != 0 && self.tab != 11 && self.tab != 12 {
             p.hint("Önce Kahraman sekmesinden bir sınıf seç.");
             return;
@@ -965,75 +1009,6 @@ impl View {
                 }
             }
             4 => {
-                if let Some(id) = self.loot {
-                    p.button(
-                        rect(x + w - 125, 69, 125, 30),
-                        "Sandıklara dön",
-                        Hit::Tab(4),
-                        false,
-                    );
-                    if let Some(b) = data.ground.iter().find(|b| b.id == id) {
-                        p.label(
-                            f.small,
-                            MUTED,
-                            "Ortak kutu · Her ödülü ilk alan kazanır.",
-                            rect(x, 68, w - 135, 32),
-                        );
-                        for (i, v) in b.contents.iter().enumerate() {
-                            let Some(prize) = v else {
-                                p.row(
-                                    i,
-                                    5,
-                                    "Alındı",
-                                    "Bu ödül artık kutuda yok.",
-                                    MUTED,
-                                    None,
-                                    false,
-                                );
-                                continue;
-                            };
-                            let (name, detail, tint) = match prize {
-                                Loot::Gold(n) => (format!("{n} altın"), "Para".into(), GOLD),
-                                Loot::Gems(n) => (format!("{n} kristal"), "Kristal".into(), MINT),
-                                Loot::Chest(t) => (
-                                    format!("{} sandık", CHESTS[*t as usize]),
-                                    "Sandıklar sekmesine eklenir.".into(),
-                                    TINT[*t as usize],
-                                ),
-                                Loot::Gear(it) => (
-                                    format!("{} +{}", it.name(), it.plus),
-                                    format!(
-                                        "{} · Güç {}",
-                                        RARITIES[it.rarity as usize],
-                                        it.power()
-                                    ),
-                                    TINT[it.rarity as usize],
-                                ),
-                            };
-                            p.row(
-                                i,
-                                5,
-                                &name,
-                                &detail,
-                                tint,
-                                Some((Hit::Send(Cmd::Collect(id, i as u8)), "Al")),
-                                true,
-                            );
-                        }
-                    } else {
-                        p.hint("Bu kutu boşaldı.");
-                    }
-                    return;
-                }
-                if let Some(first) = data.ground.first() {
-                    let total: u32 = data.ground.iter().map(|b| b.count).sum();
-                    p.button(
-                        rect(x + w - 187, 70, 187, 32),
-                        &format!("Ganimet kutuları · {total}"),
-                        Hit::Loot(first.id),
-                        true,
-                    );
-                }
                 p.hint(&format!("Açılan sandık   ·   {}", a.opened));
                 for (i, name) in CHESTS.iter().enumerate() {
                     p.row(
@@ -1461,6 +1436,15 @@ impl View {
                 }
             }
         }
+        if let (Some(id), Some((mx, my))) = (self.drag, self.drag_pos)
+            && let Some(o) = a.items.iter().find(|o| o.id == id)
+        {
+            let dx = (mx + 9).clamp(2, width - 44);
+            let dy = (my - 20).clamp(2, height - 44);
+            panel(dc, rect(dx - 2, dy - 2, 44, 44), MINT, 7);
+            panel(dc, rect(dx, dy, 40, 40), DEEP, 6);
+            crew::item_icon(dc, a.class, o, dx + 2, dy + 2, 36, 0x1e1f22);
+        }
         if let Some(cmd) = &self.ask {
             p.hits.clear();
             let l = x + (w - 394) / 2;
@@ -1662,16 +1646,31 @@ impl Ui {
             .iter()
             .any(|(_, hit)| matches!(hit, Hit::Send(Cmd::Create(3, 0))));
         data.hero = Hero::new(0);
+        data.hero.level = 32;
+        data.hero.xp = data.hero.next_xp() * 2 / 3;
+        data.hero.gold = 1840;
+        data.hero.gems = 17;
         data.hero.items = (1..=60)
             .map(|id| Item {
                 id,
                 slot: (id % 15) as u8,
                 equipped: id <= 15,
                 plus: (id % 11) as u8,
-                rarity: (id % 7) as u8,
+                rarity: (id % (if id <= 15 { 4 } else { 7 })) as u8,
+                kind: (id % 8) as u8,
+                owner: "Ada".into(),
                 ..Default::default()
             })
             .collect();
+        for (i, it) in data
+            .hero
+            .items
+            .iter_mut()
+            .filter(|o| !o.equipped)
+            .enumerate()
+        {
+            it.cell = Some(i as u8);
+        }
         data.guild.vault = data.hero.items.clone();
         v.update(data);
         self.bag.replace(View {
@@ -1688,8 +1687,8 @@ impl Ui {
             WS_POPUP,
             -30000,
             -30000,
-            716,
-            556,
+            936,
+            620,
             null_mut(),
             null_mut(),
             GetModuleHandleW(null()),
@@ -1729,6 +1728,12 @@ impl Ui {
                         .filter(|(_, hit)| matches!(hit, Hit::Bag(..)))
                         .count()
                         == 24;
+                    valid &= v
+                        .hits
+                        .iter()
+                        .filter(|(_, hit)| matches!(hit, Hit::Page(_)))
+                        .count()
+                        == BAG_PAGES;
                     v.item = 16;
                     v.paint(dc, &self.fonts.borrow(), &state, 800, 514);
                 }
@@ -1763,37 +1768,6 @@ impl Ui {
                 .iter()
                 .all(|(r, _)| r.left >= 0 && r.right <= 800 && r.top >= 0 && r.bottom <= 514);
         }
-        v.reset(4);
-        v.loot = Some(42);
-        v.data.as_mut().unwrap().ground.push(GroundLoot {
-            id: 42,
-            position: 500,
-            count: 1,
-            contents: vec![
-                Some(Loot::Gold(45)),
-                None,
-                Some(Loot::Chest(3)),
-                Some(Loot::Gear(Item {
-                    plus: 4,
-                    rarity: 3,
-                    slot: 5,
-                    ..Default::default()
-                })),
-            ],
-        });
-        panel(dc, rect(0, 0, 800, 514), BG, 0);
-        v.paint(dc, &self.fonts.borrow(), &state, 800, 514);
-        GdiFlush();
-        std::fs::write(
-            "target/rpg-loot.raw",
-            std::slice::from_raw_parts(bits as *const u8, 800 * 514 * 4),
-        )?;
-        valid &= v
-            .hits
-            .iter()
-            .filter(|(_, h)| matches!(h, Hit::Send(Cmd::Collect(42, _))))
-            .count()
-            == 3;
         SelectObject(dc, old);
         DeleteObject(image);
         DeleteDC(dc);

@@ -943,8 +943,18 @@ impl Ui {
                 Event::Profile(profile) => {
                     self.inventory_profile(&profile);
                     let mut view = self.adventure.borrow_mut();
+                    if let Some(old) = view.hero()
+                        && old.incarnation == profile.hero.incarnation
+                        && old.class == profile.hero.class
+                        && old.opened < profile.hero.opened
+                        && let Some(it) = profile.hero.items.iter().find(|it| !old.items.iter().any(|o| o.id == it.id))
+                    {
+                        self.crew.borrow_mut().show_reward(it.clone(), profile.hero.class);
+                    }
+                    self.crew.borrow_mut().loot_class = profile.hero.class;
                     let was_open = view.open;
                     view.update(profile);
+                    if !self.bag_hwnd.get().is_null() || (!settings::get().crew && !settings::get().rpg) { view.open = false; }
                     creation |= !was_open && view.open;
                 }
                 Event::Battle(b) => self.crew.borrow_mut().battle(b),
@@ -2039,7 +2049,14 @@ unsafe fn dispatch(ui: &Ui, message: &MSG) -> bool {
         let open=ui.crew.borrow_mut().hero_click(message.hwnd,message.message,std::time::Instant::now());
         if open{ui.open_inventory(message.hwnd);return true;}
         let id=ui.crew.borrow().loot_click(message.hwnd);
-        if let Some(id)=id{ui.open_loot(id);return true;}
+        if let Some(id) = id {
+            if message.message == WM_LBUTTONDOWN
+                && let Some(cmd) = ui.crew.borrow_mut().choose_loot(id, message.lParam)
+            {
+                let _ = ui.bridge.actions.send(Action::Game(cmd));
+            }
+            return true;
+        }
     }
     if message.message == WM_LBUTTONDOWN
         && ui

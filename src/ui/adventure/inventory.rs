@@ -11,7 +11,8 @@ const LOWER: [usize; 3] = [10, 14, 11];
 impl Painter<'_> {
     unsafe fn cell(
         &mut self,
-        class: u8,
+        h: &Hero,
+        index: u8,
         r: RECT,
         it: Option<&Item>,
         slot: Option<usize>,
@@ -54,7 +55,7 @@ impl Painter<'_> {
             5,
         );
         if let Some(obj) = it {
-            crew::item_icon(self.dc, class, obj, r.left + 4, r.top + 4, side - 8, bg);
+            crew::item_icon(self.dc, h.class, obj, r.left + 4, r.top + 4, side - 8, bg);
             if obj.plus > 0 {
                 let badge = rect(r.right - 31, r.bottom - 17, 30, 16);
                 panel(self.dc, badge, DEEP, 4);
@@ -67,8 +68,20 @@ impl Painter<'_> {
                     LINE_TEXT | DT_CENTER,
                 );
             }
+            if !h.qualifies(obj) {
+                let mark = rect(r.left + 2, r.top + 2, 15, 16);
+                panel(self.dc, mark, rgb(0xa83c57), 7);
+                draw(
+                    self.dc,
+                    self.f.small,
+                    TEXT,
+                    "!",
+                    mark,
+                    LINE_TEXT | DT_CENTER,
+                );
+            }
             if obj.locked {
-                panel(self.dc, rect(r.left + 3, r.top + 3, 6, 6), GOLD, 3);
+                panel(self.dc, rect(r.right - 9, r.top + 3, 6, 6), GOLD, 3);
             }
         } else if let Some(i) = slot {
             draw(
@@ -85,7 +98,7 @@ impl Painter<'_> {
             if let Some(i) = slot {
                 Hit::Slot(i as u8, it.map(|o| o.id))
             } else {
-                Hit::Bag(it.map(|o| o.id))
+                Hit::Bag(index, it.map(|o| o.id))
             },
         ));
     }
@@ -107,9 +120,15 @@ impl Painter<'_> {
         let center = x + left / 2;
         let col = side - 6;
         let y = 111;
-        let mut bag = h.items.iter().filter(|o| !o.equipped);
-        let len = bag.clone().count();
-        let pages = len.div_ceil(24).max(1);
+        let mut bag = [None; CAPACITY];
+        for it in h.items.iter().filter(|o| !o.equipped) {
+            if let Some(n) = it.cell
+                && (n as usize) < CAPACITY
+            {
+                bag[n as usize] = Some(it);
+            }
+        }
+        let pages = BAG_PAGES;
         *page = (*page).min(pages - 1);
         let chosen = h.items.iter().find(|o| o.id == *selected);
         if chosen.is_none() {
@@ -141,7 +160,8 @@ impl Painter<'_> {
                 .iter()
                 .find(|o| o.equipped && o.slot as usize == slot);
             self.cell(
-                h.class,
+                h,
+                0,
                 rect(sx, sy, col, col),
                 item,
                 Some(slot),
@@ -152,46 +172,31 @@ impl Painter<'_> {
         self.label(
             f.strong,
             TEXT,
-            &format!("Çanta   {}/60", h.items.len()),
+            &format!("Çanta   {}/{CAPACITY}", h.items.len()),
             rect(right, 69, width - 144, 31),
         );
-        if *page > 0 {
+        for n in 0..pages {
             self.button(
-                rect(right + width - 135, 70, 32, 28),
-                "‹",
-                Hit::Page(*page - 1),
-                false,
-            );
-        }
-        self.label(
-            f.small,
-            MUTED,
-            &format!("{} / {}", *page + 1, pages),
-            rect(right + width - 88, 70, 54, 28),
-        );
-        if *page + 1 < pages {
-            self.button(
-                rect(right + width - 32, 70, 32, 28),
-                "›",
-                Hit::Page(*page + 1),
-                false,
+                rect(right + width - 155 + n as i32 * 32, 70, 27, 28),
+                &(n + 1).to_string(),
+                Hit::Page(n),
+                n == *page,
             );
         }
         let pitch = (width / 6).min((bottom - 273) / 4).clamp(40, 60);
         let size = pitch - 4;
-        for _ in 0..*page * 24 {
-            bag.next();
-        }
-        for i in 0..24 {
+        for i in 0..BAG_PAGE as i32 {
+            let index = *page * BAG_PAGE + i as usize;
             self.cell(
-                h.class,
+                h,
+                index as u8,
                 rect(
                     right + i % 6 * (width - size) / 5,
                     105 + i / 6 * pitch,
                     size,
                     size,
                 ),
-                bag.next(),
+                bag[index],
                 None,
                 *selected,
                 target,
@@ -202,7 +207,9 @@ impl Painter<'_> {
             .filter(|&idx| idx >= first)
             .and_then(|i| self.hits.get(i))
             .and_then(|(_, hit)| match hit {
-                Hit::Slot(_, Some(id)) | Hit::Bag(Some(id)) => h.items.iter().find(|i| i.id == *id),
+                Hit::Slot(_, Some(id)) | Hit::Bag(_, Some(id)) => {
+                    h.items.iter().find(|i| i.id == *id)
+                }
                 _ => None,
             });
         let preview = hover.filter(|o| !o.equipped);
@@ -244,6 +251,23 @@ impl Painter<'_> {
             rect(x + 3, y + 6 * side, left - 6, 28),
             LINE_TEXT | DT_CENTER,
         );
+        if height >= 600 {
+            let y = bottom - 47;
+            let next = h.next_xp().max(1);
+            panel(dc, rect(x + 18, y, left - 36, 5), FIELD, 2);
+            let fill = ((left - 36) as u64 * h.xp.min(next) as u64 / next as u64) as i32;
+            if fill > 0 {
+                panel(dc, rect(x + 18, y, fill, 5), MINT, 2);
+            }
+            draw(
+                dc,
+                f.small,
+                MUTED,
+                &format!("{} / {} XP", h.xp, next),
+                rect(x, y + 9, left, 27),
+                LINE_TEXT | DT_CENTER,
+            );
+        }
         let t = 105 + 4 * pitch + 3;
         panel(dc, rect(right, t, width, bottom - t), PANEL, 9);
         let l = right + 9;
@@ -254,7 +278,7 @@ impl Painter<'_> {
                 dc,
                 f.body,
                 MUTED,
-                "Eşyayı uygun yuvaya sürükle veya çift tıkla. Takılı eşyayı çıkarmak için çantaya sürükle.",
+                "Eşyayı uygun yuvaya sürükle veya çift tıkla. Sayfa numarasına bırakarak taşı. Kırmızı ünlem, seviye veya statın yetersiz olduğunu gösterir.",
                 rect(l, t + 44, inner, bottom - t - 48),
                 WRAP,
             );
@@ -282,7 +306,26 @@ impl Painter<'_> {
         } else {
             format!("İlk sahibi {}  ·  {}", it.owner, found_date(it.found))
         };
-        self.label(f.small, MUTED, &detail, rect(l, t + 49, inner, 19));
+        let ok = h.qualifies(it);
+        self.label(
+            f.small,
+            if ok { MINT } else { RED },
+            &format!(
+                "Gerekli   Sv. {}   ·   {} {}/{}",
+                it.required_level(),
+                if it.needs_attack() {
+                    "Saldırı"
+                } else {
+                    "Savunma"
+                },
+                h.available_stat(it),
+                it.required_stat()
+            ),
+            rect(l, t + 49, inner, 19),
+        );
+        if height >= 600 {
+            self.label(f.small, MUTED, &detail, rect(l, t + 177, inner, 22));
+        }
         if chosen.is_none_or(|o| o.id != it.id) {
             self.label(
                 f.small,
@@ -293,12 +336,16 @@ impl Painter<'_> {
             return;
         }
         let half = (inner - 6) / 2;
-        self.button(
-            rect(l, t + 70, half, 28),
-            if it.equipped { "Çıkar" } else { "Kuşan" },
-            Hit::Send(Cmd::Equip(it.id)),
-            true,
-        );
+        if ok || it.equipped {
+            self.button(
+                rect(l, t + 70, half, 28),
+                if it.equipped { "Çıkar" } else { "Kuşan" },
+                Hit::Send(Cmd::Equip(it.id)),
+                true,
+            );
+        } else {
+            self.label(f.small, RED, "Koşullar eksik", rect(l, t + 70, half, 28));
+        }
         self.button(
             rect(l + half + 6, t + 70, half, 28),
             if it.locked { "Kilidi aç" } else { "Kilitle" },

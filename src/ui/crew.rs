@@ -20,6 +20,9 @@ const SPRITE: i32 = 64;
 pub(super) struct Crew {
     arena: battle::Arena,
     boxes: Vec<Actor>,
+    expanded: Option<i64>,
+    reward: Option<(Actor, Instant)>,
+    pub(super) loot_class: u8,
     pressed: Option<(HWND, Instant)>,
     ground_frame: Option<(RECT, bool, bool)>,
     monitor_dpi: i32,
@@ -69,6 +72,7 @@ struct Actor {
     excluded: bool,
     previous: Option<Paint>,
     loot: Option<(i64, u32)>,
+    contents: Option<Vec<Option<crate::game::Loot>>>,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct Paint {
@@ -113,6 +117,7 @@ impl Actor {
             excluded: false,
             previous: None,
             loot: None,
+            contents: None,
         }
     }
     fn pose(&self, now: Instant, talk: bool, names: bool, width: i32) -> Paint {
@@ -145,7 +150,7 @@ impl Actor {
         if self.window.is_null() {
             self.window = CreateWindowExW(
                 WS_EX_LAYERED
-                    | if self.loot.is_some() || self.local && !self.name.is_empty() {
+                    | if self.local && (self.loot.is_some() || !self.name.is_empty()) {
                         0
                     } else {
                         WS_EX_TRANSPARENT
@@ -156,7 +161,7 @@ impl Actor {
                 w!("STATIC"),
                 w!("Tosba"),
                 WS_POPUP
-                    | if self.loot.is_some() || self.local && !self.name.is_empty() {
+                    | if self.local && (self.loot.is_some() || !self.name.is_empty()) {
                         0x100 /* SS_NOTIFY */
                     } else {
                         0
@@ -319,9 +324,72 @@ impl Surface {
             }
         }
     }
+    unsafe fn paint_prizes(&mut self, rows: &[Option<crate::game::Loot>], class: u8) {
+        use crate::game::{CHESTS, Loot};
+        for (i, row) in rows.iter().take(5).enumerate() {
+            let Some(row) = row else { continue };
+            let y = H - 27 - 26 * (i as i32 + 1);
+            let bg = 0x191c29;
+            let (label, tint) = match row {
+                Loot::Gold(n) => (format!("{n} altın"), rgb(0xffcf59)),
+                Loot::Gems(n) => (format!("{n} kristal"), MINT),
+                Loot::Chest(t) => (
+                    format!("{} sandık", CHESTS[*t as usize]),
+                    adventure::TINT[*t as usize],
+                ),
+                Loot::Gear(it) => (
+                    format!("+{}  {}", it.plus, it.name()),
+                    adventure::TINT[it.rarity as usize],
+                ),
+            };
+            panel(self.dc, rect(1, y, W - 2, 24), rgb(bg), 7);
+            panel(self.dc, rect(2, y + 5, 3, 14), tint, 2);
+            match row {
+                Loot::Gear(it) => item_icon(self.dc, class, it, 6, y + 1, 22, bg),
+                Loot::Gold(_) => {
+                    panel(self.dc, rect(9, y + 3, 17, 17), rgb(0xd87c25), 9);
+                    panel(self.dc, rect(10, y + 4, 14, 14), tint, 7);
+                    panel(self.dc, rect(15, y + 7, 4, 8), rgb(0xfff9b3), 2);
+                }
+                Loot::Chest(_) => {
+                    panel(self.dc, rect(8, y + 5, 18, 14), rgb(0xaa5330), 3);
+                    panel(self.dc, rect(8, y + 10, 18, 2), tint, 0);
+                    panel(self.dc, rect(15, y + 9, 4, 6), tint, 1);
+                }
+                Loot::Gems(_) => {
+                    for j in 0i32..17 {
+                        let w = 8 - (8 - j).abs();
+                        panel(
+                            self.dc,
+                            rect(17 - w, y + 3 + j, w * 2 + 1, 1),
+                            if j < 6 { TEXT } else { MINT },
+                            0,
+                        );
+                    }
+                }
+            }
+            draw(
+                self.dc,
+                self.fonts.small,
+                tint,
+                &label,
+                rect(32, y, W - 35, 24),
+                LINE_TEXT,
+            );
+        }
+        GdiFlush();
+        for px in std::slice::from_raw_parts_mut(self.bits, (W * (H - 24)) as usize) {
+            if *px != 0 {
+                *px |= 0xff000000;
+            }
+        }
+    }
     unsafe fn paint(&mut self, a: &Actor, mut p: Paint) {
         if let Some((_, count)) = a.loot {
-            self.paint_loot(count);
+            self.paint_loot(if a.contents.is_some() { 1 } else { count });
+            if let Some(rows) = &a.contents {
+                self.paint_prizes(rows, a.skin as u8);
+            }
             return;
         }
         let dc = self.dc;
@@ -744,6 +812,45 @@ impl Crew {
             .find(|a| a.window == window)
             .and_then(|a| a.loot.map(|v| v.0))
     }
+    pub(super) fn show_reward(&mut self, it: crate::game::Item, class: u8) {
+        let now = Instant::now();
+        let mut a = Actor::new("", false, &[], now);
+        a.loot = Some((-1, 1));
+        a.skin = class as usize;
+        a.contents = Some(vec![Some(crate::game::Loot::Gear(it))]);
+        self.reward = Some((a, now));
+    }
+    pub(super) unsafe fn choose_loot(&mut self, id: i64, lp: LPARAM) -> Option<crate::game::Cmd> {
+        let dpi = self.surface.as_ref()?.dpi;
+        let y = (lp >> 16) as i16 as i32 * 96 / dpi;
+        let a = self
+            .boxes
+            .iter()
+            .find(|a| a.loot.is_some_and(|(k, _)| k == id))?;
+        if y >= H - 25 {
+            self.expanded = if self.expanded == Some(id) {
+                None
+            } else {
+                Some(id)
+            };
+            self.last = None;
+            SetWindowPos(
+                a.window,
+                HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE,
+            );
+            return None;
+        }
+        let index = (H - 28 - y) / 26;
+        if self.expanded == Some(id) && a.contents.as_ref()?.get(index as usize)?.is_some() {
+            return Some(crate::game::Cmd::Collect(id, index as u8));
+        }
+        None
+    }
     pub(super) unsafe fn draw_ground(&mut self, ground: &[crate::game::GroundLoot]) {
         let Some((area, sharing, resized)) = self.ground_frame.take() else {
             return;
@@ -751,6 +858,24 @@ impl Crew {
         let Some(surface) = self.surface.as_mut() else {
             return;
         };
+        if self
+            .reward
+            .as_ref()
+            .is_some_and(|(_, at)| at.elapsed() >= Duration::from_secs(4))
+        {
+            self.reward = None;
+        }
+        if let Some((a, _)) = &mut self.reward {
+            let old = a.x;
+            a.x = area.left + (area.right - area.left) * 3 / 4;
+            let mut p = a.pose(Instant::now(), false, false, W);
+            p.opacity = 255;
+            p.dy = 0;
+            surface.present(a, p, old, resized, sharing, area.bottom);
+        }
+        if !ground.iter().any(|b| Some(b.id) == self.expanded) {
+            self.expanded = None;
+        }
         self.boxes.retain(|a| {
             ground
                 .iter()
@@ -767,12 +892,21 @@ impl Crew {
                     self.boxes.len() - 1
                 });
             let a = &mut self.boxes[idx];
+            let rows = (self.expanded == Some(b.id)).then_some(&b.contents);
+            if a.contents.as_ref() != rows || a.skin != self.loot_class as usize {
+                a.contents = rows.cloned();
+                a.skin = self.loot_class as usize;
+                a.previous = None;
+            }
             if a.loot != Some((b.id, b.count)) {
                 a.loot = Some((b.id, b.count));
                 a.previous = None;
             }
             let old = a.x;
             a.x = area.left + (area.right - area.left) * i32::from(b.position) / 1000;
+            if a.contents.is_some() && area.right - area.left >= W {
+                a.x = a.x.clamp(area.left + W / 2, area.right - W / 2);
+            }
             let mut p = a.pose(now, false, false, W);
             p.opacity = 255;
             p.dy = 0;
@@ -935,6 +1069,8 @@ impl Crew {
         if hide {
             self.arena.hide();
             self.boxes.clear();
+            self.expanded = None;
+            self.reward = None;
             for a in &mut self.actors {
                 a.previous = None;
                 if !a.window.is_null() && IsWindowVisible(a.window) != 0 {
@@ -1189,7 +1325,7 @@ pub(super) unsafe fn item_icon(
     size: i32,
     bg: u32,
 ) {
-    let pixels = equipment::icon(class, obj.slot, obj.plus, bg);
+    let pixels = equipment::icon(class, obj.slot, obj.plus, obj.kind, bg);
     let mut info = BITMAPINFO::default();
     info.bmiHeader = BITMAPINFOHEADER {
         biSize: 40,
@@ -1441,7 +1577,17 @@ mod tests {
                 id: 41,
                 position: 500,
                 count: 2,
-                ..Default::default()
+                contents: vec![
+                    Some(crate::game::Loot::Gold(50)),
+                    Some(crate::game::Loot::Gear(crate::game::Item {
+                        slot: 5,
+                        plus: 3,
+                        rarity: 3,
+                        ..Default::default()
+                    })),
+                    Some(crate::game::Loot::Chest(2)),
+                    Some(crate::game::Loot::Gems(5)),
+                ],
             }];
             for (pct, dpi) in [
                 (0, 144),
@@ -1461,6 +1607,28 @@ mod tests {
                 let hero = c.actors[0].window;
                 assert_eq!(c.loot_click(chest), Some(41));
                 assert_eq!(c.loot_click(hero), None);
+                c.expanded = None;
+                let click = |y| (scaled(y, dpi) as isize) << 16;
+                assert!(c.choose_loot(41, click(H - 6)).is_none());
+                c.update(null_mut(), &members, Some("Oyuncu0"), &cfg);
+                c.draw_ground(&ground);
+                assert!(matches!(
+                    c.choose_loot(41, click(H - 39)),
+                    Some(crate::game::Cmd::Collect(41, 0))
+                ));
+                assert!(matches!(
+                    c.choose_loot(41, click(H - 65)),
+                    Some(crate::game::Cmd::Collect(41, 1))
+                ));
+                if dpi == 96 && std::env::var_os("SES_RENDER_PREFS").is_some() {
+                    let _ = std::fs::write(
+                        "target/rpg-loot.raw",
+                        std::slice::from_raw_parts(
+                            c.surface.as_ref().unwrap().bits as *const u8,
+                            (W * H * 4) as usize,
+                        ),
+                    );
+                }
                 let now = Instant::now();
                 assert!(!c.hero_click(chest, WM_LBUTTONDBLCLK, now));
                 assert!(!c.hero_click(hero, WM_LBUTTONDOWN, now));

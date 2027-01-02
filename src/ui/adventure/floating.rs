@@ -1,7 +1,7 @@
 //! Independent per-pixel alpha inventory. Never restores or repositions the chat window.
 use super::*;
-const WIDTH: i32 = 716;
-const HEIGHT: i32 = 556;
+const WIDTH: i32 = 936;
+const HEIGHT: i32 = 620;
 const SURFACE: u32 = 0x151827;
 const KEY: u32 = 0x010203;
 const CLASS: *const u16 = w!("Tosba.Inventory");
@@ -33,93 +33,13 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
     DefWindowProcW(hwnd, msg, wp, lp)
 }
 
-impl View {
-    unsafe fn floating(&mut self, dc: HDC, f: &Fonts) {
-        self.hits.clear();
-        panel(dc, rect(0, 0, WIDTH, HEIGHT), rgb(SURFACE), 20);
-        let x = 18;
-        let w = WIDTH - 36;
-        let mut p = Painter {
-            dc,
-            f,
-            x,
-            w,
-            h: HEIGHT,
-            hits: &mut self.hits,
-            hot: self.hot,
-        };
-        p.label(f.heading, TEXT, "Envanter", rect(x + 3, 14, 180, 38));
-        p.button(rect(WIDTH - 87, 16, 69, 32), "Kapat", Hit::Close, false);
-        let Some(data) = &self.data else { return };
-        let h = &data.hero;
-        draw(
-            dc,
-            f.strong,
-            GOLD,
-            &format!("{} altın    ·    {} kristal", h.gold, h.gems),
-            rect(x + 165, 15, w - 256, 36),
-            LINE_TEXT | DT_RIGHT,
-        );
-        panel(dc, rect(x, 59, w, 1), LINE, 0);
-        if h.level == 0 {
-            p.label(
-                f.strong,
-                TEXT,
-                "Önce Tosba RPG ekranından karakterini oluştur.",
-                rect(x + 18, 110, w - 36, 52),
-            );
-            return;
-        }
-        p.inventory(h, &mut self.item, &mut self.page);
-        let tip = if !self.warning.is_empty() {
-            &self.warning
-        } else if !data.log.is_empty() {
-            &data.log
-        } else {
-            "Kuşanmak için çift tıkla veya eşyayı yuvaya sürükle."
-        };
-        p.label(
-            f.small,
-            if self.warning.is_empty() { MUTED } else { GOLD },
-            tip,
-            rect(x + 3, HEIGHT - 44, w - 6, 32),
-        );
-        if let Some(cmd) = &self.ask {
-            p.hits.clear();
-            let l = (WIDTH - 404) / 2;
-            let y = (HEIGHT - 146) / 2;
-            panel(dc, rect(l - 2, y - 2, 408, 150), LINE, 14);
-            panel(dc, rect(l, y, 404, 146), DEEP, 12);
-            draw(
-                dc,
-                f.strong,
-                TEXT,
-                if matches!(cmd, Cmd::Sell(_)) {
-                    "Bu eşya kalıcı olarak satılsın mı?"
-                } else {
-                    "Bu eşya lonca kasasına aktarılsın mı?"
-                },
-                rect(l + 20, y + 18, 365, 55),
-                WRAP,
-            );
-            p.button(rect(l + 20, y + 85, 175, 39), "Vazgeç", Hit::Back, false);
-            p.button(
-                rect(l + 210, y + 85, 175, 39),
-                "Onayla",
-                Hit::Send(cmd.clone()),
-                true,
-            );
-        }
-    }
-}
-
 fn alpha(pixel: u32) -> u32 {
     let v = pixel & 0xffffff;
     if v == KEY {
         return 0;
     }
     let a = match v {
-        SURFACE => 180,
+        SURFACE => 219,
         0x1e1f22 | 0x2b2d31 => 218,
         0x202227 => 232,
         _ => 255,
@@ -210,13 +130,13 @@ impl Ui {
         if hwnd.is_null() {
             return;
         }
-        if p.hero.level == 0 || IsWindowVisible(hwnd) == 0 {
+        if IsWindowVisible(hwnd) == 0 {
             self.close_inventory();
             return;
         }
         let mut v = self.bag.borrow_mut();
         v.update(p.clone());
-        v.tab = 3;
+
         InvalidateRect(hwnd, null(), 0);
     }
     pub(in crate::ui) unsafe fn inventory_dispatch(&self, m: &MSG) -> bool {
@@ -230,6 +150,7 @@ impl Ui {
                 self.paint_inventory();
                 true
             }
+            WM_KEYDOWN if self.bag.borrow().binding => self.bind_rpg(m.wParam as u32, true),
             WM_KEYDOWN if m.wParam as u16 == VK_ESCAPE => {
                 if self.bag.borrow_mut().ask.take().is_some() {
                     InvalidateRect(hwnd, null(), 0);
@@ -275,7 +196,10 @@ impl Ui {
         let len = (size.cx * size.cy) as usize;
         std::slice::from_raw_parts_mut(bits as *mut u32, len).fill(KEY);
         let fonts = Fonts::new(dpi);
-        self.bag.borrow_mut().floating(dc, &fonts);
+        panel(dc, rect(0, 0, WIDTH, HEIGHT), rgb(SURFACE), 20);
+        self.bag
+            .borrow_mut()
+            .paint(dc, &fonts, &self.state.borrow(), WIDTH, HEIGHT);
         GdiFlush();
         let pixels = std::slice::from_raw_parts_mut(bits as *mut u32, len);
         for pixel in pixels.iter_mut() {
@@ -326,6 +250,6 @@ fn inventory_anchors_left_center_on_each_monitor() {
         assert!((2 * (p.y - y) + s.cy - h).abs() <= 1);
     }
     assert_eq!(alpha(KEY), 0);
-    assert_eq!(alpha(SURFACE) >> 24, 180);
+    assert_eq!(alpha(SURFACE) >> 24, 219);
     assert_eq!(alpha(0xffffff) >> 24, 255);
 }

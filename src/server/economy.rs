@@ -311,7 +311,10 @@ fn collect(
             format!("{} sandık aldın", CHESTS[t as usize])
         }
         Loot::Gear(mut it) => {
-            ensure!(h.items.len() < 60, "Çantan dolu. Yer açıp tekrar dene.");
+            ensure!(
+                h.items.len() < CAPACITY,
+                "Çantan dolu. Yer açıp tekrar dene."
+            );
             it.owner = name.into();
             let label = format!("{} +{} aldın", it.name(), it.plus);
             h.items.push(it);
@@ -423,8 +426,10 @@ fn trade(r: &mut Room, id: u8, cmd: Cmd) -> Result<String> {
                         ensure!(b.items[j].plus == x.plus, "Eşya değişti");
                         a.items.push(b.items.remove(j));
                     }
-                    ensure!(b.items.len() < 60, "Çanta dolu");
+                    ensure!(b.items.len() < CAPACITY, "Çanta dolu");
                     b.items.push(give);
+                    a.prepare_bag();
+                    b.prepare_bag();
                     let tx = r.db.unchecked_transaction()?;
                     save(&tx, &l.user.name, &h)?;
                     save(&tx, &other.user.name, &partner)?;
@@ -521,10 +526,11 @@ fn apply(r: &mut Room, id: u8, cmd: Cmd) -> Result<String> {
                     |row| row.get(0),
                 )
                 .optional()?;
-            let hero = match raw {
+            let mut hero: Hero = match raw {
                 Some(s) => serde_json::from_str(&s)?,
                 None => Hero::default(),
             };
+            hero.prepare_bag();
             r.members.get_mut(&id).unwrap().hero = Some(hero);
         }
         return Ok(String::new());
@@ -634,17 +640,49 @@ fn apply(r: &mut Room, id: u8, cmd: Cmd) -> Result<String> {
                 msg = format!("{} · Seviye {}", CLASSES[c as usize], h.level);
             }
         }
-        Cmd::Collect(key, slot) => msg = collect(&tx, &name, &mut h, key, slot, &mut notify)?,
+        Cmd::Collect(key, slot) => {
+            collect(&tx, &name, &mut h, key, slot, &mut notify)?;
+        }
         Cmd::Skill(v) if v == 255 || v <= h.highest_skill() => h.skill = v,
         Cmd::Area(a) if h.can_hunt_in(a) => h.area = a,
         Cmd::Enable(v) => h.enabled = v,
         Cmd::Pet(v) if v < 8 => h.choose_pet(v),
+        Cmd::MoveItem(k, cell) => {
+            ensure!((cell as usize) < CAPACITY, "Geçersiz çanta gözü");
+            let i = index(&h, k)?;
+            let from = h.items[i].cell;
+            if let Some(j) = h
+                .items
+                .iter()
+                .position(|x| !x.equipped && x.cell == Some(cell))
+            {
+                h.items[j].cell = from;
+            }
+            h.items[i].equipped = false;
+            h.items[i].cell = Some(cell);
+        }
         Cmd::Equip(k) => {
             let i = index(&h, k)?;
             let slot = h.items[i].slot;
             let active = !h.items[i].equipped;
+            let it = &h.items[i];
+            ensure!(
+                !active || h.qualifies(it),
+                "Gereken seviye {} · {} {}",
+                it.required_level(),
+                if it.needs_attack() {
+                    "Saldırı"
+                } else {
+                    "Savunma"
+                },
+                it.required_stat()
+            );
+            let old_cell = it.cell;
             for x in &mut h.items {
                 if x.slot == slot {
+                    if active && x.equipped {
+                        x.cell = old_cell;
+                    }
                     x.equipped = active && x.id == k
                 }
             }
@@ -678,13 +716,12 @@ fn apply(r: &mut Room, id: u8, cmd: Cmd) -> Result<String> {
             }
         }
         Cmd::Open(v) if v < 7 => {
-            ensure!(h.items.len() < 60, "Çantada yer aç");
+            ensure!(h.items.len() < CAPACITY, "Çantada yer aç");
             let count = &mut h.chests[v as usize];
             ensure!(*count > 0, "Sandık yok");
             *count -= 1;
             h.opened += 1;
             let x = rolled_item(&name, v.max(rarity()));
-            msg = format!("{} · {} +{}", RARITIES[x.rarity as usize], x.name(), x.plus);
             chest = Some(x.rarity);
             h.items.push(x);
         }
@@ -712,7 +749,7 @@ fn apply(r: &mut Room, id: u8, cmd: Cmd) -> Result<String> {
                             g.castle += 1;
                         }
                         Cmd::Withdraw(k) => {
-                            ensure!(h.items.len() < 60, "Çanta dolu");
+                            ensure!(h.items.len() < CAPACITY, "Çanta dolu");
                             let i = g
                                 .vault
                                 .iter()
@@ -731,6 +768,12 @@ fn apply(r: &mut Room, id: u8, cmd: Cmd) -> Result<String> {
             store(&tx, space, &g)?;
         }
         _ => anyhow::bail!("Bu seçim henüz açık değil"),
+    }
+    let removed = h.prepare_bag();
+    if removed > 0 {
+        msg.push_str(&format!(
+            "  Koşulu karşılanmayan {removed} parça çantaya döndü."
+        ));
     }
     h.hp = h.hp.min(h.max_hp());
     save(&tx, &name, &h)?;

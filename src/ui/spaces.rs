@@ -69,7 +69,6 @@ unsafe fn home_icon(dc: HDC, r: RECT) {
     });
 }
 const INBOX: i64 = -3;
-const ADVENTURE: i64 = -4;
 const SETTINGS: i64 = -2;
 const NONE: i64 = -1;
 const NEW: i64 = 0;
@@ -95,7 +94,7 @@ fn allowed(s: &State, dialog: Dialog) -> bool {
     }
 }
 fn step(h: i32) -> i32 {
-    // Inbox, spaces (or create), adventure.
+    // Inbox, spaces (or create).
     ((h - 24) / 10).clamp(44, 58)
 }
 fn icon_bounds(h: i32, index: usize) -> RECT {
@@ -103,9 +102,6 @@ fn icon_bounds(h: i32, index: usize) -> RECT {
     let size = row - 10;
     let top = 10 + index as i32 * row + if index == 0 { 0 } else { 10 };
     rect((RAIL - size) / 2, top, size, size)
-}
-fn adventure_bounds(s: &State, h: i32) -> RECT {
-    icon_bounds(h, 1 + (s.spaces.len() + 1).min(MAX_SPACES))
 }
 fn rail_target(s: &State, h: i32, x: i32, y: i32) -> i64 {
     if x >= RAIL {
@@ -117,9 +113,6 @@ fn rail_target(s: &State, h: i32, x: i32, y: i32) -> i64 {
     }
     if inside(icon_bounds(h, 0), x, y) {
         return INBOX;
-    }
-    if inside(adventure_bounds(s, h), x, y) {
-        return ADVENTURE;
     }
     for (i, g) in s.spaces.iter().enumerate() {
         if inside(icon_bounds(h, i + 1), x, y) {
@@ -166,7 +159,7 @@ impl Ui {
             "channel sidebar"
         );
         ensure!(icon_bounds(h, MAX_SPACES + 1).bottom <= h, "rail height");
-        ensure!(target(&state, 4) == ADVENTURE, "adventure entry");
+        ensure!(target(&state, 4) == NONE, "empty rail");
         state.dm = true;
         ensure!(
             rail_target(&state, h, SIDE - 23, 15) == NONE,
@@ -284,30 +277,8 @@ impl Ui {
                 LINE_TEXT | DT_CENTER,
             );
         }
-        let r = adventure_bounds(s, h);
-        indicator(r, false, hot == ADVENTURE);
-        let gold = rgb(0xffce79);
-        panel(
-            dc,
-            r,
-            if hot == ADVENTURE {
-                gold
-            } else {
-                rgb(0x433731)
-            },
-            13,
-        );
-        draw(
-            dc,
-            f.small,
-            if hot == ADVENTURE { DEEP } else { gold },
-            "RPG",
-            r,
-            LINE_TEXT | DT_CENTER,
-        );
         let active = s.spaces.iter().find(|g| g.id == s.active);
         let label = match hot {
-            ADVENTURE => "Macera",
             INBOX => "Özel mesajlar",
             NEW => "Sunucu oluştur",
             SETTINGS => "Sunucu ayarları",
@@ -628,7 +599,6 @@ impl Ui {
         if msg == WM_LBUTTONDOWN {
             let current = self.state.borrow().active;
             match key {
-                ADVENTURE => self.open_adventure(),
                 INBOX => self.open_inbox(),
                 SETTINGS => self.set_dialog(Some(Admin(admin::Panel::default()))),
                 NEW => self.set_dialog(Some(Create)),

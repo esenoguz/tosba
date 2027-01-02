@@ -1,5 +1,5 @@
 include!("bestiary.rs");
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum Loot {
     Gold(u32),
     Gems(u32),
@@ -32,8 +32,10 @@ pub struct Hero {
     pub opened: u32,
     pub donated: u32,
 }
-#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize, Default)]
 pub struct Item {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cell: Option<u8>,
     pub id: u64,
     pub slot: u8,
     pub rarity: u8,
@@ -100,6 +102,7 @@ pub enum Cmd {
     Pet(u8),
     Skill(u8),
     Equip(u64),
+    MoveItem(u64, u8),
     Lock(u64),
     Sell(u64),
     Upgrade(u64),
@@ -301,7 +304,25 @@ pub const EFFECTS: [&str; 8] = [
     "Dondurma",
     "Takım kalkanı",
 ];
+pub const BAG_PAGES: usize = 5;
+pub const BAG_PAGE: usize = 24;
+pub const CAPACITY: usize = BAG_PAGES * BAG_PAGE;
 impl Item {
+    pub fn required_level(&self) -> u32 {
+        [1, 2, 5, 12, 24, 40, 60][self.rarity.min(6) as usize] + u32::from(self.plus).pow(2) / 4
+    }
+    pub fn needs_attack(&self) -> bool {
+        matches!(self.slot, 5 | 6 | 8 | 10 | 11 | 13 | 14)
+    }
+    pub fn required_stat(&self) -> u32 {
+        let lv = self.required_level();
+        let extra = u32::from(self.plus) / 2;
+        if self.needs_attack() {
+            12 + lv * 3 + 3 * extra
+        } else {
+            3 + lv + extra
+        }
+    }
     pub fn name(&self) -> String {
         if self.rarity == 6 {
             return UNIQUE[self.kind as usize % 8].into();
@@ -342,6 +363,67 @@ impl Item {
     }
 }
 impl Hero {
+    // The old piece in the same slot must never qualify its replacement.
+    pub fn available_stat(&self, it: &Item) -> u32 {
+        let old = self.items.iter().find(|x| x.equipped && x.slot == it.slot);
+        if it.needs_attack() {
+            self.attack().saturating_sub(old.map_or(0, |x| {
+                if x.slot == 5 {
+                    x.power()
+                } else {
+                    x.power() / 5
+                }
+            }))
+        } else {
+            3 + self.level
+                + u32::from(self.pet == 5) * 3
+                + self
+                    .items
+                    .iter()
+                    .filter(|x| x.equipped && x.slot != 5 && x.slot != it.slot)
+                    .map(Item::power)
+                    .sum::<u32>()
+                    / 2
+        }
+    }
+    pub fn qualifies(&self, it: &Item) -> bool {
+        self.level >= it.required_level() && self.available_stat(it) >= it.required_stat()
+    }
+    pub fn prepare_bag(&mut self) -> usize {
+        let mut removed = 0;
+        while let Some(i) = self
+            .items
+            .iter()
+            .position(|x| x.equipped && !self.qualifies(x))
+        {
+            self.items[i].equipped = false;
+            removed += 1;
+        }
+        let mut taken = [false; CAPACITY];
+        for x in &mut self.items {
+            if x.equipped {
+                x.cell = None;
+                continue;
+            }
+            if let Some(c) = x.cell
+                && (c as usize) < CAPACITY
+                && !taken[c as usize]
+            {
+                taken[c as usize] = true;
+            } else {
+                x.cell = None;
+            }
+        }
+        let mut free = (0..CAPACITY).filter(|&i| !taken[i]);
+        for x in self
+            .items
+            .iter_mut()
+            .filter(|x| !x.equipped && x.cell.is_none())
+        {
+            x.cell = free.next().map(|i| i as u8);
+        }
+        removed
+    }
     pub fn hunt_level(&self) -> u32 {
         let level = self.level.clamp(1, 100);
         let cap = (u32::from(self.area) + 1) * 10;
