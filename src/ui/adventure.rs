@@ -35,6 +35,8 @@ const ROLES: [&str; 4] = [
 #[derive(Clone)]
 enum Hit {
     Desktop(usize),
+    Scale(u16),
+    Loot(i64),
     Close,
     Tab(usize),
     Page(usize),
@@ -52,12 +54,16 @@ pub(super) struct View {
     warning: String,
     page: usize,
     item: u64,
+    loot: Option<i64>,
     ask: Option<Cmd>,
     hits: Vec<(RECT, Hit)>,
     hot: Option<usize>,
 }
 
 impl View {
+    pub(super) fn ground(&self) -> &[GroundLoot] {
+        self.data.as_ref().map_or(&[], |p| p.ground.as_slice())
+    }
     pub(super) fn update(&mut self, p: Profile) {
         if self.data.as_ref().is_none_or(|a| a.space != p.space) {
             self.reset(0);
@@ -74,6 +80,7 @@ impl View {
         self.binding = false;
         self.warning.clear();
         self.tab = tab;
+        self.loot = None;
         self.item = 0;
         self.page = 0;
         self.ask = None;
@@ -107,6 +114,16 @@ impl Ui {
         }
         InvalidateRect(self.hwnd, null(), 0);
         true
+    }
+    pub(super) unsafe fn open_loot(&self, id: i64) {
+        if self.prefs.borrow().is_some() || self.state.borrow().me.is_none() {
+            return;
+        }
+        self.restore();
+        self.open_adventure();
+        let mut v = self.adventure.borrow_mut();
+        v.reset(4);
+        v.loot = Some(id);
     }
     pub(super) unsafe fn open_adventure(&self) {
         {
@@ -172,6 +189,17 @@ impl Ui {
             v.binding = false;
             v.warning.clear();
             match hit {
+                Hit::Loot(id) => {
+                    v.reset(4);
+                    v.loot = Some(id);
+                }
+                Hit::Scale(value) => {
+                    let mut cfg = (*settings::get()).clone();
+                    cfg.sprite_scale = value;
+                    if let Err(e) = settings::save(cfg, &self.session_password.borrow()) {
+                        v.warning = e.to_string();
+                    }
+                }
                 Hit::Desktop(index) => {
                     let mut cfg = (*settings::get()).clone();
                     match index {
@@ -318,7 +346,15 @@ impl Painter<'_> {
 impl View {
     pub(super) unsafe fn paint(&mut self, dc: HDC, f: &Fonts, s: &State, width: i32, height: i32) {
         self.hits.clear();
-        let x = ((width - 1024) / 2).max(0) + 188;
+        let create = self
+            .data
+            .as_ref()
+            .is_some_and(|d| d.space == s.active && d.hero.level == 0);
+        let x = if create {
+            ((width - 816) / 2).max(20)
+        } else {
+            ((width - 1024) / 2).max(0) + 188
+        };
         let w = (width - x - 20).min(816);
         let mut p = Painter {
             dc,
@@ -329,10 +365,23 @@ impl View {
             w,
             h: height,
         };
-        panel(dc, rect(0, 0, x - 18, height), DOCK, 0);
-        p.label(f.heading, GOLD, "Tosba RPG", rect(x - 166, 13, 144, 35));
+        if !create {
+            panel(dc, rect(0, 0, x - 18, height), DOCK, 0);
+            p.label(f.heading, GOLD, "Tosba RPG", rect(x - 166, 13, 144, 35));
+        }
         p.button(rect(x + w - 64, 14, 64, 34), "Kapat", Hit::Close, false);
-        p.label(f.heading, TEXT, TABS[self.tab], rect(x, 14, 168, 34));
+        p.label(
+            f.heading,
+            TEXT,
+            if create {
+                "İlk karakterini oluştur"
+            } else if self.loot.is_some() {
+                "Ortak ganimet"
+            } else {
+                TABS[self.tab]
+            },
+            rect(x, 14, if create { w - 80 } else { 168 }, 34),
+        );
         let Some(data) = self.data.as_ref().filter(|d| d.space == s.active) else {
             p.label(
                 f.body,
@@ -347,28 +396,30 @@ impl View {
         let g = &data.guild;
         let me = s.me.as_deref().unwrap_or("");
         let admin = matches!(s.role, Role::Owner | Role::Admin);
-        for (i, t) in TABS.iter().enumerate() {
-            let r = rect(x - 176, 56 + i as i32 * 31, 148, 30);
-            if i == self.tab || p.hot == Some(p.hits.len()) {
-                panel(dc, r, if i == self.tab { rgb(0x414558) } else { FIELD }, 7);
+        if !create {
+            for (i, t) in TABS.iter().enumerate() {
+                let r = rect(x - 176, 56 + i as i32 * 31, 148, 30);
+                if i == self.tab || p.hot == Some(p.hits.len()) {
+                    panel(dc, r, if i == self.tab { rgb(0x414558) } else { FIELD }, 7);
+                }
+                p.label(
+                    f.strong,
+                    if i == self.tab { TEXT } else { MUTED },
+                    t,
+                    rect(r.left + 12, r.top, 120, 33),
+                );
+                if i == 8 && data.trade.is_some() {
+                    panel(dc, rect(r.right - 18, r.top + 13, 7, 7), GOLD, 3);
+                }
+                p.hits.push((r, Hit::Tab(i)));
             }
-            p.label(
-                f.strong,
-                if i == self.tab { TEXT } else { MUTED },
-                t,
-                rect(r.left + 12, r.top, 120, 33),
+            p.button(
+                rect(x - 176, height - 43, 148, 30),
+                "Yenile",
+                Hit::Send(Cmd::Sync),
+                false,
             );
-            if i == 8 && data.trade.is_some() {
-                panel(dc, rect(r.right - 18, r.top + 13, 7, 7), GOLD, 3);
-            }
-            p.hits.push((r, Hit::Tab(i)));
         }
-        p.button(
-            rect(x - 176, height - 43, 148, 30),
-            "Yenile",
-            Hit::Send(Cmd::Sync),
-            false,
-        );
         if a.level > 0 {
             p.label(
                 f.strong,
@@ -406,7 +457,7 @@ impl View {
             if a.level > 0 {
                 "Av kapalı. Devam etmek için Avı başlat düğmesine bas."
             } else {
-                "Av kapalı. Başlamak için bir sınıf seç."
+                "Bir sınıf seçerek ilk karakterini oluştur. Diğerlerini daha sonra açabilirsin."
             }
         };
         p.label(f.small, GOLD, tip, rect(x, height - 43, w, 38));
@@ -486,13 +537,13 @@ impl View {
                     p.label(
                         f.heading,
                         TEXT,
-                        "İlk maceran",
+                        "Dört sınıf, dört ayrı karakter",
                         rect(x + 105, 125, w - 120, 32),
                     );
                     p.label(
                         f.body,
                         MUTED,
-                        "Sınıfını daha sonra değiştirebilirsin.",
+                        "Her karakterin seviyesi, çantası, altını ve ekipmanları ayrı kaydedilir.",
                         rect(x + 105, 161, w - 120, 26),
                     );
                 }
@@ -502,6 +553,11 @@ impl View {
                     let l = x + i as i32 % 2 * (cw + 10);
                     let t = 218 + i as i32 / 2 * (ch + 9);
                     let active = a.level > 0 && class == i;
+                    let slot = data.slots[i];
+                    let preview = Hero {
+                        look: slot.map_or(a.look, |v| v.1),
+                        ..Default::default()
+                    };
                     panel(
                         dc,
                         rect(l, t, cw, ch),
@@ -518,13 +574,16 @@ impl View {
                         dc,
                         f.body,
                         MUTED,
-                        ROLES[i],
+                        &slot.map_or_else(
+                            || ROLES[i].to_owned(),
+                            |(lv, _)| format!("Sv. {lv} · {}", ROLES[i]),
+                        ),
                         rect(l + 84, t + 45, cw - 94, ch - 47),
                         WRAP,
                     );
                     crew::hero_portrait(
                         dc,
-                        a,
+                        if active { a } else { &preview },
                         i as u8,
                         None,
                         l + 7,
@@ -537,7 +596,7 @@ impl View {
                     } else {
                         p.button(
                             rect(l + cw - 75, t + 10, 64, 30),
-                            "Seç",
+                            if slot.is_some() { "Geç" } else { "Oluştur" },
                             Hit::Send(Cmd::Class(i as u8)),
                             true,
                         );
@@ -766,10 +825,20 @@ impl View {
                     );
                     if it.plus < 10 && !it.locked {
                         p.button(
-                            rect(l, 256, ww, 34),
+                            rect(l, 249, ww, 29),
                             &format!("Geliştir   ·   {} altın   ·   %{}", it.cost(), it.chance()),
                             Hit::Send(Cmd::Upgrade(id)),
                             false,
+                        );
+                        p.label(
+                            f.small,
+                            GOLD,
+                            &format!(
+                                "Zirve +{}  ·  Başarısızsa +{}",
+                                it.plus.max(it.peak),
+                                it.after_failure()
+                            ),
+                            rect(l, 278, ww, 22),
                         );
                     }
                     if !it.locked && !it.equipped {
@@ -796,13 +865,87 @@ impl View {
                 }
             }
             4 => {
+                if let Some(id) = self.loot {
+                    p.button(
+                        rect(x + w - 125, 69, 125, 30),
+                        "Sandıklara dön",
+                        Hit::Tab(4),
+                        false,
+                    );
+                    if let Some(b) = data.ground.iter().find(|b| b.id == id) {
+                        p.label(
+                            f.small,
+                            MUTED,
+                            "Ortak kutu · Her ödülü ilk alan kazanır.",
+                            rect(x, 68, w - 135, 32),
+                        );
+                        for (i, v) in b.contents.iter().enumerate() {
+                            let Some(prize) = v else {
+                                p.row(
+                                    i,
+                                    5,
+                                    "Alındı",
+                                    "Bu ödül artık kutuda yok.",
+                                    MUTED,
+                                    None,
+                                    false,
+                                );
+                                continue;
+                            };
+                            let (name, detail, tint) = match prize {
+                                Loot::Gold(n) => (format!("{n} altın"), "Para".into(), GOLD),
+                                Loot::Gems(n) => (format!("{n} kristal"), "Kristal".into(), MINT),
+                                Loot::Chest(t) => (
+                                    format!("{} sandık", CHESTS[*t as usize]),
+                                    "Sandıklar sekmesine eklenir.".into(),
+                                    TINT[*t as usize],
+                                ),
+                                Loot::Gear(it) => (
+                                    format!("{} +{}", it.name(), it.plus),
+                                    format!(
+                                        "{} · Güç {}",
+                                        RARITIES[it.rarity as usize],
+                                        it.power()
+                                    ),
+                                    TINT[it.rarity as usize],
+                                ),
+                            };
+                            p.row(
+                                i,
+                                5,
+                                &name,
+                                &detail,
+                                tint,
+                                Some((Hit::Send(Cmd::Collect(id, i as u8)), "Al")),
+                                true,
+                            );
+                        }
+                    } else {
+                        p.hint("Bu kutu boşaldı.");
+                    }
+                    return;
+                }
+                if let Some(first) = data.ground.first() {
+                    let total: u32 = data.ground.iter().map(|b| b.count).sum();
+                    p.button(
+                        rect(x + w - 187, 70, 187, 32),
+                        &format!("Ganimet kutuları · {total}"),
+                        Hit::Loot(first.id),
+                        true,
+                    );
+                }
                 p.hint(&format!("Açılan sandık   ·   {}", a.opened));
                 for (i, name) in CHESTS.iter().enumerate() {
                     p.row(
                         i,
                         7,
                         &format!("{} sandık", name),
-                        &format!("{} adet", a.chests[i]),
+                        &format!(
+                            "{} adet   ·   Eşya +{} – +{}",
+                            a.chests[i],
+                            i / 2,
+                            i / 2 + 6
+                        ),
                         TINT[i],
                         (a.chests[i] > 0).then_some((Hit::Send(Cmd::Open(i as u8)), "Aç")),
                         false,
@@ -1075,8 +1218,8 @@ impl View {
                 .into_iter()
                 .enumerate()
                 {
-                    let y = 74 + i as i32 * 49;
-                    panel(dc, rect(x, y, w, 44), PANEL, 8);
+                    let y = 69 + i as i32 * 43;
+                    panel(dc, rect(x, y, w, 40), PANEL, 8);
                     p.label(f.strong, TEXT, name, rect(x + 14, y, w - 126, 44));
                     p.button(
                         rect(x + w - 100, y + 6, 90, 32),
@@ -1090,10 +1233,10 @@ impl View {
                     f.strong,
                     TEXT,
                     "Göster / gizle kısayolu",
-                    rect(x + 14, 322, w - 200, 42),
+                    rect(x + 14, 284, w - 200, 42),
                 );
                 p.button(
-                    rect(x + w - 170, 326, 160, 34),
+                    rect(x + w - 170, 288, 160, 34),
                     if self.binding {
                         "Bir tuşa bas…"
                     } else {
@@ -1102,9 +1245,29 @@ impl View {
                     Hit::Desktop(5),
                     self.binding,
                 );
+                p.label(
+                    f.small,
+                    MUTED,
+                    "Karakter boyutu · Otomatik seçim monitörün Windows ölçeğini izler.",
+                    rect(x, 328, w, 24),
+                );
+                let bw = (w - 30) / 7;
+                for (i, v) in [0u16, 100, 125, 150, 175, 200, 250].into_iter().enumerate() {
+                    let label = if v == 0 {
+                        "Otomatik".into()
+                    } else {
+                        format!("%{v}")
+                    };
+                    p.button(
+                        rect(x + (bw + 5) * i as i32, 355, bw, 32),
+                        &label,
+                        Hit::Scale(v),
+                        v == cfg.sprite_scale,
+                    );
+                }
                 if cfg.crew || cfg.rpg {
                     p.button(
-                        rect(x, 380, 187, 36),
+                        rect(x, 399, 187, 36),
                         "Karakterimi göster",
                         Hit::Desktop(6),
                         true,
@@ -1114,7 +1277,7 @@ impl View {
                     f.small,
                     MUTED,
                     "İki seçeneği de kapatırsan karakterler masaüstünde görünmez.",
-                    rect(x, 424, w, 30),
+                    rect(x, 437, w, 26),
                 );
             }
             11 => {
@@ -1397,6 +1560,37 @@ impl Ui {
                 .iter()
                 .all(|(r, _)| r.left >= 0 && r.right <= 800 && r.top >= 0 && r.bottom <= 514);
         }
+        v.reset(4);
+        v.loot = Some(42);
+        v.data.as_mut().unwrap().ground.push(GroundLoot {
+            id: 42,
+            position: 500,
+            count: 1,
+            contents: vec![
+                Some(Loot::Gold(45)),
+                None,
+                Some(Loot::Chest(3)),
+                Some(Loot::Gear(Item {
+                    plus: 4,
+                    rarity: 3,
+                    slot: 5,
+                    ..Default::default()
+                })),
+            ],
+        });
+        panel(dc, rect(0, 0, 800, 514), BG, 0);
+        v.paint(dc, &self.fonts.borrow(), &state, 800, 514);
+        GdiFlush();
+        std::fs::write(
+            "target/rpg-loot.raw",
+            std::slice::from_raw_parts(bits as *const u8, 800 * 514 * 4),
+        )?;
+        valid &= v
+            .hits
+            .iter()
+            .filter(|(_, h)| matches!(h, Hit::Send(Cmd::Collect(42, _))))
+            .count()
+            == 3;
         SelectObject(dc, old);
         DeleteObject(image);
         DeleteDC(dc);

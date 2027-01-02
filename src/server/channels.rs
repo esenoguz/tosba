@@ -278,6 +278,116 @@ mod tests {
     }
 
     #[test]
+    fn loot_requires_a_real_hit_and_survives_logout() -> Result<()> {
+        use crate::game::Cmd::*;
+        let (mut r, mut rx) = fixture()?;
+        for id in 0..3 {
+            r.handle(id, Request::Game(Sync))?;
+            r.handle(id, Request::Game(Class(id)))?;
+            if id < 2 {
+                r.handle(id, Request::Voice(true))?;
+            }
+        }
+        r.handle(1, Request::Game(Enable(false)))?;
+        for tick in 0..300 {
+            rpg::tick_at(&mut r, 1000 * (tick + 1))?;
+            for a in &mut rx {
+                a.drain();
+            }
+            if !economy::ground(&r.db, "user0", 0)?.is_empty() {
+                break;
+            }
+        }
+        let first = economy::ground(&r.db, "user0", 0)?.remove(0);
+        r.handle(2, Request::Voice(true))?;
+        for id in 1..=2 {
+            assert!(economy::ground(&r.db, &format!("user{id}"), id)?.is_empty());
+            r.handle(id, Request::Game(Collect(first.id, 0)))?;
+            assert_eq!(r.members[&id].hero.as_ref().unwrap().gold, 100);
+        }
+        economy::logout(&mut r, 0);
+        r.members.get_mut(&0).unwrap().hero = None;
+        r.handle(0, Request::Game(Sync))?;
+        assert_eq!(r.members[&0].hero.as_ref().unwrap().gold, 100);
+        assert_eq!(
+            economy::ground(&r.db, "user0", 0)?[0].position,
+            first.position
+        );
+        r.handle(0, Request::Game(Collect(first.id, 0)))?;
+        assert_eq!(r.members[&0].hero.as_ref().unwrap().gold, 105);
+        Ok(())
+    }
+    #[test]
+    fn separate_classes_and_shared_loot() -> Result<()> {
+        use crate::game::{Battle, Cmd::*};
+        let (mut r, _rx) = fixture()?;
+        for id in 0..3 {
+            for cmd in [Sync, Class(0)] {
+                r.handle(id, Request::Game(cmd))?;
+            }
+        }
+        let hero = |r: &Room, id: u8| r.members[&id].hero.clone().unwrap();
+        let mut h = hero(&r, 0);
+        h.level = 7;
+        h.items[0].plus = 6;
+        h.items[0].peak = 7;
+        let weapon = h.items[0].id;
+        r.members.get_mut(&0).unwrap().hero = Some(h.clone());
+        let b = Battle {
+            position: 275,
+            boss: true,
+            world_boss: true,
+            ..Default::default()
+        };
+        economy::reward(
+            &r.db,
+            &[("user0".into(), 0), ("user2".into(), 0)],
+            false,
+            &b,
+        )?;
+        assert!(economy::ground(&r.db, "user1", 0)?.is_empty());
+        assert_eq!(economy::ground(&r.db, "user2", 0)?.len(), 1);
+        let key: i64 =
+            r.db.query_row("SELECT id FROM game_ground", [], |r| r.get(0))?;
+        assert_eq!(hero(&r, 0).gold, 100);
+        r.handle(1, Request::Game(Collect(key, 0)))?;
+        assert_eq!(hero(&r, 1).gold, 100);
+        r.handle(0, Request::Game(Class(1)))?;
+        let rogue = hero(&r, 0);
+        assert_eq!(rogue.level, 1);
+        assert_ne!(rogue.items[0].id, weapon);
+        r.handle(0, Request::Game(Collect(key, 0)))?;
+        assert_eq!(hero(&r, 0).gold, 100);
+        r.members.get_mut(&0).unwrap().hero = None;
+        r.handle(0, Request::Game(Sync))?;
+        r.handle(0, Request::Game(Class(0)))?;
+        let warrior = hero(&r, 0);
+        assert_eq!(warrior.level, 7);
+        assert_eq!(warrior.items[0].id, weapon);
+        assert_eq!(warrior.items[0].peak, 7);
+        for _ in 0..2 {
+            r.handle(0, Request::Game(Collect(key, 0)))?;
+        }
+        r.handle(2, Request::Game(Collect(key, 0)))?;
+        assert_eq!(hero(&r, 2).gold, 100);
+        r.handle(2, Request::Game(Collect(key, 4)))?;
+        assert_eq!(hero(&r, 2).items.len(), 3);
+        r.members.get_mut(&0).unwrap().game_time = 0;
+        for i in 1..=4 {
+            r.handle(0, Request::Game(Collect(key, i)))?;
+        }
+        assert!(economy::ground(&r.db, "user2", 0)?.is_empty());
+        let paid = hero(&r, 0);
+        assert_eq!(paid.gold, 145);
+        assert_eq!(paid.items.len(), 2);
+        r.members.get_mut(&0).unwrap().game_time = 0;
+        assert_eq!(paid.gems, 3);
+        r.handle(0, Request::Game(Class(1)))?;
+        assert_eq!(hero(&r, 0).items[0].id, rogue.items[0].id);
+        assert_eq!(hero(&r, 0).gold, 100);
+        Ok(())
+    }
+    #[test]
     fn rpg_trade_reconfirmation_and_persistence() -> Result<()> {
         use crate::game::Cmd::*;
         let (mut r, _rx) = fixture()?;
@@ -346,7 +456,7 @@ mod tests {
         let start = Instant::now();
         let mut bytes = 0;
         for i in 1..=2400 {
-            rpg::tick_at(&mut r, i*1000)?;
+            rpg::tick_at(&mut r, i * 1000)?;
             if i % 10 == 0 {
                 economy::checkpoint(&r)
             }
@@ -395,7 +505,9 @@ mod tests {
                 Link {
                     hero: None,
                     deal: None,
-                    game_time: 0, desktop:None,game_dirty:Default::default(),
+                    game_time: 0,
+                    desktop: None,
+                    game_dirty: Default::default(),
                     player: Default::default(),
                     anchor: None,
                     role: if id == 0 { Role::Owner } else { Role::Member },

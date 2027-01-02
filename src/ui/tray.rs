@@ -248,7 +248,7 @@ impl Ui {
         }
         self.in_tray.get()
     }
-    unsafe fn restore(&self) {
+    pub(super) unsafe fn restore(&self) {
         if IsIconic(self.hwnd) != 0 {
             ShowWindow(self.hwnd, SW_RESTORE);
         } else if IsWindowVisible(self.hwnd) == 0 {

@@ -1,8 +1,8 @@
 # Tosba RPG
 
-Sol çubuktaki **RPG** düğmesine bas ve bir sınıf seç. Oturumun açıkken kahramanın görev çubuğunda dolaşır. Ses kanalına girersen arkadaşlarınla, çıkarsan tek başına avlanırsın. Özel mesajlara veya başka bir sunucunun sohbetine bakmak grup avını kesmez. Tek kişilik av loncaya deneyim kazandırmaz.
+İlk girişte **RPG** ekranında görünümünü ve sınıfını seçip **Oluştur** düğmesine bas. Warrior, Rogue, Mage ve Priest için birer karakter açabilirsin. Karakter değiştirince kendi seviyesi, XP’si, yetenekleri, çantası, ekipmanı, yoldaşları ve parası yüklenir. Mevcut kayıt aktif sınıfa aittir. Yeni sınıflar 1. seviyede başlar. Takas açıkken önce takası tamamla veya iptal et. Oturumun açıkken kahramanın görev çubuğunda dolaşır. Ses kanalına girersen arkadaşlarınla, çıkarsan tek başına avlanırsın. Özel mesajlara veya başka bir sunucunun sohbetine bakmak grup avını kesmez. Tek kişilik av loncaya deneyim kazandırmaz.
 
-**RPG → Masaüstü** bölümünden sosyal animasyonları ve bu cihazdaki otomatik avı bağımsız açıp kapatabilirsin. İkisi de başlangıçta açık. İkisini de kapatırsan karakterler görünmez. Aynı bölümde adları, üç saniyelik sohbet balonlarını, tam ekran görünürlüğünü ve gösterme kısayolunu ayarlayabilirsin. Varsayılan kısayol **F8**. Bu kısayol yalnızca görünürlüğü değiştirir. **Avı durdur** hesap genelinde savaşı durdurur.
+**RPG → Masaüstü** bölümünden sosyal animasyonları ve bu cihazdaki otomatik avı bağımsız açıp kapatabilirsin. İkisi de başlangıçta açık. İkisini de kapatırsan karakterler görünmez. Aynı bölümde adları, üç saniyelik sohbet balonlarını, tam ekran görünürlüğünü ve gösterme kısayolunu ayarlayabilirsin. Otomatik boyut, karakterin bulunduğu monitörün Windows ölçeğini izler. İstersen %100, %125, %150, %175, %200 veya %250 seçebilirsin. Varsayılan kısayol **F8**. Bu kısayol yalnızca görünürlüğü değiştirir. **Avı durdur** hesap genelinde savaşı durdurur.
 
 Ayarlar → Karakterim bölümündeki kişilik ve arkadaşlık geçmişi RPG kahramanının sosyal tepkilerini belirler. Sınıf seçmeden önce başlangıç görünümünü, sonrasında kahramanın kendi ekipmanını görürsün. Özel mesajların içeriği balonlarda gösterilmez.
 
@@ -40,8 +40,24 @@ Bağ puanı birlikte geçirilen sesli sohbet süresinden ve karşılıklı konu�
 
 ## Ganimet ve takas
 
-- İlk sınıf seçiminde iki takılı eşya, 100 altın ve üç sandık alırsın. Çanta 60 eşyalıktır. Dolunca yeni düşen eşya otomatik satılır. Sandık açmak için yer gerekir.
-- 15 ekipman yuvası ve yedi nadirlik var. Unique eşyalar özel güç verir. Geliştirme +10'a kadar gider. Başarısız denemede ödediğin altın gider, eşyan korunur.
+Her yeni karakter iki takılı eşya, 100 altın ve üç sandıkla başlar. Çantada 60 eşyalık yer, 15 ekipman yuvası ve yedi nadirlik vardır.
+
+### Ortak ganimet
+
+Yaratığa hasar veren karakterler aynı kutuyu görür. Sadece ses kanalında bulunmak hak vermez. Kutuyu tıklayarak veya RPG → Sandıklar → Ganimet kutuları üzerinden aç. Kutuyu görüntülemek ödül ayırmaz. Her satırın yanındaki **Al** düğmesi o ödülü ilk başarılı alıcıya verir. Altın, kristal, sandık ve ekipman ayrı alınır. XP ve av sayısı savaşta işlenir. Çantan doluysa eşya kutuda kalır ve başka bir hak sahibi alabilir.
+
+Kutuların konumu ve kalan içeriği sunucuda saklanır. Uygulamayı kapatınca silinmez. Aynı konumdaki kutular sayıyla gösterilir, önce en eskisi açılır. Hak sahibi karaktere geri döndüğünde hâlâ alınmamış ödülleri görebilirsin.
+
+### Geliştirme
+
+Kutulardan ve sandıklardan +0 ile +9 arasında eşyalar çıkabilir. Daha yüksek nadirlik başlangıç seviyesini artırır. +10 yalnızca geliştirmeyle elde edilir.
+
+| Hedef | +1 | +2 | +3 | +4 | +5 | +6 | +7 | +8 | +9 | +10 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Başarı | %95 | %90 | %85 | %75 | %65 | %55 | %45 | %35 | %25 | %15 |
+
+Her denemede altın harcanır. Başarısızlıkta eşya bir seviye düşer ama gördüğü en yüksek seviyenin bir altından daha aşağı inmez. Örneğin +7 görmüş eşya +6’da korunur. +0 altına düşmez. Eski eşyalarda başlangıç zirvesi kayıtlı seviyedir. Koruma takasla ve lonca kasasında da sürer.
+
 - Kilitli veya takılı eşyalar satılamaz, takasa ve lonca kasasına konulamaz. Kilitli eşyalar geliştirilemez.
 - Takasta karşılık eklemeden iki taraf da onaylarsa eşya hediye edilir. Karşılık değişirse onaylar sıfırlanır. Bağlantı koparsa veya taraflardan biri sunucu değiştirirse teklif kapanır.
 
@@ -59,10 +75,10 @@ Dört sınıfın kadın ve erkek seçenekleriyle iki saç stili var. Savaşta ve
 
 Çantada bir eşyanın üzerine gelerek kahramanında nasıl görüneceğini inceleyebilirsin. [Ekipman atölyesinde](https://92.6.56.131/tosba/08a3dd8d23f7491f-v2/ekipman-01.html) geliştirme seviyelerini ücretsiz deneyebilirsin. Önizleme oyun hesabına yazılmaz.
 
-Sunucu ilk avı ve sonraki karşılaşmaları 3–4 dakika arayla planlar. Canavarın türünü, ortak başlangıç zamanını ve ekran genişliğine göre konumunu belirler. Kahramanlar üç saniyede hedefe yaklaşır. Aynı anda tek av yapılır. Ses kanalından ayrılınca kişisel avın bekleme süresi baştan başlar. Görev çubuğunun üzerinde sadece karakter ve efektlerin kendi küçük pencereleri çizilir. Saniyede sekiz animasyon adımı kullanılır. Aynı anda birden fazla sandık açılırsa son açılış, birden fazla takas olursa son teslim animasyonu gösterilir. Tüm ödüller ayrı hesaplanır.
+Sunucu ilk avı ve sonraki karşılaşmaları 3–4 dakika arayla planlar. Canavarın türünü, ortak başlangıç zamanını ve ekran genişliğine göre konumunu belirler. Kahramanlar üç saniyede hedefe yaklaşır. Aynı anda tek av yapılır. Ses kanalından ayrılınca kişisel avın bekleme süresi baştan başlar. Görev çubuğunun üzerinde sadece karakter ve efektlerin kendi küçük pencereleri çizilir. Saniyede sekiz animasyon adımı kullanılır. Aynı anda birden fazla sandık açılırsa son açılış, birden fazla takas olursa son teslim animasyonu gösterilir. Her yaratığın sınırlı ganimeti ortaktır.
 
 ## Kayıt ve senkronizasyon
 
 Sunucu etkin her karşılaşma için saniyede bir savaş turu hesaplar. Her oyuncu aynı zaman damgalı sonucu alır. İstemciler animasyonu yerel olarak çizer. Geciken karelerin ardından yeni tur verisiyle devam edilir. Ağ gecikmesi ve ekran yenileme hızı görüntünün birkaç kare farklı başlamasına yol açabilir.
 
-Av ilerlemesi yaklaşık 10 saniyede bir ve normal oturum kapanışında SQLite'a yazılır. Sunucu beklenmedik şekilde kapanırsa son kayıt sonrasındaki av ilerlemesi kaybolabilir. Takaslar ve kasa işlemleri kendi veritabanı işlemlerinde kaydedilir.
+Zaferde kutu ve karakter ilerlemesi aynı SQLite işleminde kaydedilir. Savaş sürerken değişiklikler yaklaşık 10 saniyede bir ve normal oturum kapanışında yazılır. Sunucu beklenmedik şekilde kapanırsa son kayıt sonrasındaki av ilerlemesi kaybolabilir. Takaslar ve kasa işlemleri kendi veritabanı işlemlerinde kaydedilir.

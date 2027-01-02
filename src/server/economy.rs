@@ -3,11 +3,20 @@ use crate::game::*;
 use anyhow::Context;
 
 pub(super) fn schema(db: &Connection) -> Result<()> {
-    db.execute_batch("CREATE TABLE IF NOT EXISTS game_heroes(name TEXT PRIMARY KEY REFERENCES accounts(name_key) ON UPDATE CASCADE ON DELETE CASCADE, data TEXT NOT NULL, level INTEGER,kills INTEGER);
+    db.execute_batch("CREATE TABLE IF NOT EXISTS game_reserves(
+ name TEXT NOT NULL REFERENCES accounts(name_key) ON UPDATE CASCADE ON DELETE CASCADE,
+ class INTEGER NOT NULL,level INTEGER NOT NULL,look INTEGER NOT NULL,data TEXT NOT NULL,PRIMARY KEY(name,class));
+ CREATE TABLE IF NOT EXISTS game_ground(
+ id INTEGER PRIMARY KEY AUTOINCREMENT,position INTEGER NOT NULL,data TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS game_rights(
+ box INTEGER NOT NULL REFERENCES game_ground(id) ON DELETE CASCADE,
+ name TEXT NOT NULL REFERENCES accounts(name_key) ON UPDATE CASCADE ON DELETE CASCADE,
+ class INTEGER NOT NULL,PRIMARY KEY(name,class,box));
+ CREATE TABLE IF NOT EXISTS game_heroes(name TEXT PRIMARY KEY REFERENCES accounts(name_key) ON UPDATE CASCADE ON DELETE CASCADE, data TEXT NOT NULL, level INTEGER,kills INTEGER);
  CREATE TABLE IF NOT EXISTS game_guilds(space INTEGER PRIMARY KEY REFERENCES spaces(id) ON DELETE CASCADE, data TEXT NOT NULL,queued INTEGER DEFAULT 0);")?;
     Ok(())
 }
-fn save(db: &Connection, name: &str, h: &Hero) -> Result<()> {
+pub(super) fn save(db: &Connection, name: &str, h: &Hero) -> Result<()> {
     if h.level > 0 {
         db.execute(
             "INSERT OR REPLACE INTO game_heroes VALUES(?1,?2,?3,?4)",
@@ -53,7 +62,28 @@ pub(super) fn push(room: &Room, id: u8, msg: &str) {
             .query_map([space], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
             .collect::<rusqlite::Result<_>>()?)
     };
+    let key = l.user.name.to_lowercase();
+    let mut slots = [None; 4];
+    if h.level > 0 {
+        slots[h.class as usize] = Some((h.level, h.look));
+    }
+    if let Ok(mut stmt) = room
+        .db
+        .prepare_cached("SELECT class,level,look FROM game_reserves WHERE name=?1")
+        && let Ok(rows) = stmt.query_map([&key], |r| {
+            Ok((r.get::<_, usize>(0)?, r.get(1)?, r.get(2)?))
+        })
+    {
+        for (i, level, look) in rows.flatten() {
+            if let Some(slot) = slots.get_mut(i) {
+                *slot = Some((level, look));
+            }
+        }
+    }
+    let ground = ground(&room.db, &key, h.class).unwrap_or_default();
     let _ = l.send(Reply::Profile(Profile {
+        ground,
+        slots,
         hero: h.clone(),
         guild: guild(&room.db, space).unwrap_or_default(),
         trade: l.deal.clone(),
@@ -63,7 +93,9 @@ pub(super) fn push(room: &Room, id: u8, msg: &str) {
     }));
 }
 pub(super) fn checkpoint(room: &Room) {
-    if !room.members.values().any(|l|l.game_dirty.get()){return;}
+    if !room.members.values().any(|l| l.game_dirty.get()) {
+        return;
+    }
     let flush = || -> Result<()> {
         let tx = room.db.unchecked_transaction()?;
         for l in room.members.values().filter(|l| l.game_dirty.get()) {
@@ -77,7 +109,8 @@ pub(super) fn checkpoint(room: &Room) {
         Ok(())
     };
     if let Err(e) = flush() {
-        eprintln!("RPG save: {e}");return;
+        eprintln!("RPG save: {e}");
+        return;
     }
     for (&id, l) in &room.members {
         if l.game_dirty.replace(false) {
@@ -111,6 +144,55 @@ fn item(name: &str, rarity: u8) -> Item {
         ..Default::default()
     }
 }
+fn loot_level(tier: u8, n: u32) -> u8 {
+    let bonus = match n {
+        0..=3999 => 0,
+        4000..=6999 => 1,
+        7000..=8799 => 2,
+        8800..=9599 => 3,
+        9600..=9899 => 4,
+        9900..=9989 => 5,
+        _ => 6,
+    };
+    tier.min(6) / 2 + bonus
+}
+fn rolled_item(name: &str, tier: u8) -> Item {
+    let plus = loot_level(tier, roll(10000));
+    Item {
+        plus,
+        peak: plus,
+        ..item(name, tier)
+    }
+}
+#[test]
+fn levels_and_upgrade_floor() {
+    for tier in 0..7 {
+        assert!(loot_level(tier, 0) < loot_level(tier, 9999));
+        assert!(loot_level(tier, 9999) < 10);
+    }
+    let mut it = Item::default();
+    for plus in 0..10 {
+        assert_eq!(it.plus, plus);
+        let chance = it.chance();
+        assert!(chance < 100 && chance > 0);
+        assert!(it.upgrade(chance - 1));
+        assert!(it.chance() < chance);
+    }
+    let mut old = Item {
+        plus: 7,
+        ..Default::default()
+    };
+    assert!(!old.upgrade(99));
+    assert_eq!(old.plus, 6);
+    for _ in 0..10 {
+        assert!(!old.upgrade(99));
+        assert_eq!(old.plus, 6);
+    }
+    assert!(old.upgrade(0));
+    assert!(old.upgrade(0));
+    assert!(!old.upgrade(99));
+    assert_eq!(old.plus, 7);
+}
 fn rarity() -> u8 {
     match roll(10000) {
         0..=4 => 6,
@@ -131,32 +213,120 @@ pub(super) fn guild_xp(r: &Room, space: i64, boss: bool, size: u32) -> Result<()
     }
     store(&r.db, space, &g)
 }
-pub(super) fn reward(r: &mut Room, id: u8, boss: bool, area: u8) -> Option<u8> {
-    let l = r.members.get_mut(&id)?;
-
-    let h = l.hero.as_mut()?;
-    let gold = (area as u32 + 1) * if boss { 45 } else { 5 };
-    h.gold = h
-        .gold
-        .saturating_add(if h.unique(5) { gold * 2 } else { gold });
-    if boss {
-        h.gems = h.gems.saturating_add(1);
+pub(super) fn ground(db: &Connection, key: &str, class: u8) -> Result<Vec<GroundLoot>> {
+    let mut stmt = db.prepare_cached(
+        "SELECT g.id,g.position,q.n,g.data FROM game_ground g JOIN
+       (SELECT MIN(id) AS first,COUNT(*) AS n FROM game_ground JOIN game_rights ON box=id
+        WHERE name=?1 AND class=?2 GROUP BY position) q ON g.id=q.first ORDER BY g.id",
+    )?;
+    let rows = stmt.query_map((key, class), |r| {
+        Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, String>(3)?))
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (id, position, count, data) = row?;
+        out.push(GroundLoot {
+            id,
+            position,
+            count,
+            contents: serde_json::from_str(&data)?,
+        });
     }
-    if boss || roll(12) == 0 {
-        let c = rarity().max(if boss { 1 + area / 4 } else { 0 });
-        h.chests[c as usize] = h.chests[c as usize].saturating_add(1);
+    Ok(out)
+}
+pub(super) fn reward(
+    db: &Connection,
+    hitters: &[(String, u8)],
+    bonus: bool,
+    b: &Battle,
+) -> Result<()> {
+    if hitters.is_empty() {
+        return Ok(());
     }
-    if !boss && roll(5) != 0 {
-        return None;
+    let gold = (b.area as u32 + 1) * if b.boss { 45 } else { 5 };
+    let mut items = vec![Some(Loot::Gold(if bonus { gold * 2 } else { gold }))];
+    if b.boss {
+        items.push(Some(Loot::Gems(if b.world_boss { 3 } else { 1 })))
     }
-    let tier = rarity().max(u8::from(boss));
-    let drop = item(&l.user.name, tier);
-    if h.items.len() < 60 {
-        h.items.push(drop)
+    if b.boss || roll(12) == 0 {
+        items.push(Some(Loot::Chest(rarity().max(if b.boss {
+            1 + b.area / 4
+        } else {
+            0
+        }))))
+    }
+    if b.world_boss {
+        items.push(Some(Loot::Chest(3)))
+    }
+    if b.boss || roll(5) == 0 {
+        items.push(Some(Loot::Gear(rolled_item(
+            "",
+            rarity().max(u8::from(b.boss)),
+        ))))
+    }
+    db.execute(
+        "INSERT INTO game_ground(position,data) VALUES(?1,?2)",
+        (b.position, serde_json::to_string(&items)?),
+    )?;
+    let id = db.last_insert_rowid();
+    for (name, class) in hitters {
+        db.execute(
+            "INSERT INTO game_rights(box,name,class) VALUES(?1,?2,?3)",
+            (id, name, class),
+        )?;
+    }
+    Ok(())
+}
+fn collect(
+    db: &Connection,
+    name: &str,
+    h: &mut Hero,
+    id: i64,
+    slot: u8,
+    notify: &mut Vec<String>,
+) -> Result<String> {
+    let key = name.to_lowercase();
+    let raw:String=db.query_row("SELECT data FROM game_ground JOIN game_rights ON box=id WHERE id=?1 AND name=?2 AND class=?3",(id,key,h.class),|r|r.get(0)).optional()?.context("Bu kutu boş veya bu karakterin ganimet hakkı yok.")?;
+    let mut contents: Vec<Option<Loot>> = serde_json::from_str(&raw)?;
+    let prize = contents
+        .get_mut(slot as usize)
+        .and_then(Option::take)
+        .context("Bu ganimet zaten alındı.")?;
+    let msg = match prize {
+        Loot::Gold(n) => {
+            h.gold = h.gold.saturating_add(n);
+            format!("+{n} altın")
+        }
+        Loot::Gems(n) => {
+            h.gems = h.gems.saturating_add(n);
+            format!("+{n} kristal")
+        }
+        Loot::Chest(t) => {
+            let n = &mut h.chests[t as usize];
+            *n = n.saturating_add(1);
+            format!("{} sandık aldın", CHESTS[t as usize])
+        }
+        Loot::Gear(mut it) => {
+            ensure!(h.items.len() < 60, "Çantan dolu. Yer açıp tekrar dene.");
+            it.owner = name.into();
+            let label = format!("{} +{} aldın", it.name(), it.plus);
+            h.items.push(it);
+            label
+        }
+    };
+    *notify = db
+        .prepare("SELECT DISTINCT name FROM game_rights WHERE box=?1")?
+        .query_map([id], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    if contents.iter().all(Option::is_none) {
+        db.execute("DELETE FROM game_ground WHERE id=?1", [id])?;
     } else {
-        h.gold = h.gold.saturating_add(drop.price())
+        db.execute(
+            "UPDATE game_ground SET data=?1 WHERE id=?2",
+            (serde_json::to_string(&contents)?, id),
+        )?;
     }
-    Some(tier)
+    Ok(msg)
 }
 fn index(h: &Hero, id: u64) -> Result<usize> {
     h.items
@@ -263,12 +433,15 @@ fn trade(r: &mut Room, id: u8, cmd: Cmd) -> Result<String> {
                     // The channel sees the handoff, never the private contents of the offer.
                     let left = &r.members[&id];
                     let right = &r.members[&k];
-                    if left.user.voice && right.user.voice && left.shares_lobby(right)
+                    if left.user.voice
+                        && right.user.voice
+                        && left.shares_lobby(right)
                         && left.media_space() == left.space
                     {
                         let at = crew_ms() + 150;
                         for viewer in r.members.values().filter(|v| {
-                            v.user.voice && v.shares_lobby(left)
+                            v.user.voice
+                                && v.shares_lobby(left)
                                 && v.hero.as_ref().is_some_and(|h| h.enabled)
                         }) {
                             let _ = viewer.send(Reply::Battle(Battle {
@@ -358,6 +531,7 @@ fn apply(r: &mut Room, id: u8, cmd: Cmd) -> Result<String> {
         "Önce sınıf seç"
     );
     let mut msg = String::new();
+    let mut notify = Vec::new();
     let mut chest = None;
     let mut rival = None;
     let group = matches!(
@@ -375,24 +549,46 @@ fn apply(r: &mut Room, id: u8, cmd: Cmd) -> Result<String> {
     match cmd {
         Cmd::Look(n) if n < 4 => h.look = n,
         Cmd::Class(c) if c < 4 => {
-            if h.level == 0 {
-                h = Hero {
-                    look: h.look,
-                    ..Hero::new(c)
-                };
-                for slot in [5, 1] {
-                    h.items.push(Item {
-                        slot,
-                        equipped: true,
-                        ..item(&name, 0)
-                    })
+            if h.level == 0 || h.class != c {
+                ensure!(l.deal.is_none(), "Önce takası tamamla veya iptal et");
+                let key = name.to_lowercase();
+                let enabled = h.level == 0 || h.enabled;
+                if h.level > 0 {
+                    tx.execute("INSERT INTO game_reserves(name,class,level,look,data) VALUES(?1,?2,?3,?4,?5)",(&key,h.class,h.level,h.look,serde_json::to_string(&h)?))?;
                 }
-                h.hp = h.max_hp();
-            } else {
-                h.class = c;
-                h.skill = 255
+                let raw: Option<String> = tx
+                    .query_row(
+                        "SELECT data FROM game_reserves WHERE name=?1 AND class=?2",
+                        (&key, c),
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                if let Some(raw) = raw {
+                    h = serde_json::from_str(&raw)?;
+                    ensure!(h.class == c && h.level > 0, "Karakter kaydı geçersiz");
+                    tx.execute(
+                        "DELETE FROM game_reserves WHERE name=?1 AND class=?2",
+                        (&key, c),
+                    )?;
+                } else {
+                    h = Hero {
+                        look: h.look,
+                        ..Hero::new(c)
+                    };
+                    for slot in [5, 1] {
+                        h.items.push(Item {
+                            slot,
+                            equipped: true,
+                            ..item(&name, 0)
+                        })
+                    }
+                    h.hp = h.max_hp();
+                }
+                h.enabled = enabled;
+                msg = format!("{} · Seviye {}", CLASSES[c as usize], h.level);
             }
         }
+        Cmd::Collect(key, slot) => msg = collect(&tx, &name, &mut h, key, slot, &mut notify)?,
         Cmd::Skill(v) if v == 255 || v <= h.highest_skill() => h.skill = v,
         Cmd::Area(a) if a < 10 && h.level > a as u32 * 10 => h.area = a,
         Cmd::Enable(v) => h.enabled = v,
@@ -421,11 +617,18 @@ fn apply(r: &mut Room, id: u8, cmd: Cmd) -> Result<String> {
             ensure!(x.plus < 10 && !x.locked, "Kilitli veya en üst seviyede");
             ensure!(h.gold >= x.cost(), "Altın yetersiz");
             h.gold -= x.cost();
-            if roll(100) < x.chance() {
-                x.plus += 1;
+            let before = x.plus;
+            if x.upgrade(roll(100)) {
                 msg = format!("{} +{}", x.name(), x.plus)
             } else {
-                msg = "Geliştirme başarısız · eşyan korundu".into()
+                msg = if before == x.plus {
+                    format!("Başarısız · +{} korundu", x.plus)
+                } else {
+                    format!(
+                        "Başarısız · +{} → +{} (en yüksek +{})",
+                        before, x.plus, x.peak
+                    )
+                }
             }
         }
         Cmd::Open(v) if v < 7 => {
@@ -434,8 +637,8 @@ fn apply(r: &mut Room, id: u8, cmd: Cmd) -> Result<String> {
             ensure!(*count > 0, "Sandık yok");
             *count -= 1;
             h.opened += 1;
-            let x = item(&name, v.max(rarity()));
-            msg = format!("{} · {}", RARITIES[x.rarity as usize], x.name());
+            let x = rolled_item(&name, v.max(rarity()));
+            msg = format!("{} · {} +{}", RARITIES[x.rarity as usize], x.name(), x.plus);
             chest = Some(x.rarity);
             h.items.push(x);
         }
@@ -490,6 +693,9 @@ fn apply(r: &mut Room, id: u8, cmd: Cmd) -> Result<String> {
     let l = &r.members[&id];
     let at = crew_ms() + 150;
     for (&k, other) in &r.members {
+        if id != k && !notify.is_empty() && notify.contains(&other.user.name.to_lowercase()) {
+            push(r, k, "Ortak ganimet güncellendi.");
+        }
         if group && id != k && (other.space == space || Some(other.space) == rival) {
             push(r, k, "")
         }
@@ -510,8 +716,8 @@ pub(super) fn command(r: &mut Room, id: u8, cmd: Cmd) -> Result<()> {
     let Some(l) = r.members.get_mut(&id) else {
         return Ok(());
     };
-    if let Cmd::Desktop(show)=cmd {
-        l.desktop=Some(show);
+    if let Cmd::Desktop(show) = cmd {
+        l.desktop = Some(show);
         return Ok(());
     }
     let now = crew_ms();

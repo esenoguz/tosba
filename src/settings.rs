@@ -31,6 +31,7 @@ pub struct Settings {
     pub personality: u8,
     pub crew: bool,
     pub rpg: bool,
+    pub sprite_scale: u16,
     pub crew_chat: bool,
     pub crew_names: bool,
     pub crew_fullscreen: bool,
@@ -77,6 +78,7 @@ impl Default for Settings {
             personality: 5,
             crew: true,
             rpg: true,
+            sprite_scale: 0,
             crew_chat: true,
             crew_names: true,
             crew_fullscreen: true,
@@ -116,6 +118,9 @@ impl Default for Settings {
 
 impl Settings {
     fn normalize(&mut self) {
+        if ![0, 100, 125, 150, 175, 200, 250].contains(&self.sprite_scale) {
+            self.sprite_scale = 0;
+        }
         self.personality = self.personality.min(9);
         let d = Self::default();
         if !(0x70..=0x7b).contains(&self.accept_key) {

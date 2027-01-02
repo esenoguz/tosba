@@ -1972,6 +1972,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             ui.crew
                 .borrow_mut()
                 .update(hwnd, state.media(), state.me.as_deref(), &cfg);
+            ui.crew.borrow_mut().draw_ground(ui.adventure.borrow().ground());
             ui.overlay
                 .borrow_mut()
                 .update(state.media(), state.me.as_deref(), &cfg);
@@ -2034,6 +2035,10 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
 }
 
 unsafe fn dispatch(ui: &Ui, message: &MSG) -> bool {
+    if message.message==WM_LBUTTONDOWN{
+        let id=ui.crew.borrow().loot_click(message.hwnd);
+        if let Some(id)=id{ui.open_loot(id);return true;}
+    }
     if message.message == WM_LBUTTONDOWN
         && ui
             .handoff

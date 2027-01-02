@@ -20,6 +20,9 @@ const SPRITE: i32 = 64;
 #[derive(Default)]
 pub(super) struct Crew {
     arena: battle::Arena,
+    boxes: Vec<Actor>,
+    ground_frame: Option<(RECT, bool, bool)>,
+    monitor_dpi: i32,
     muted_warning: u64,
     scene: Option<crate::wire::Scene>,
     actors: Vec<Actor>,
@@ -65,6 +68,7 @@ struct Actor {
     bubble: Option<(String, Instant)>,
     excluded: bool,
     previous: Option<Paint>,
+    loot: Option<(i64, u32)>,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct Paint {
@@ -108,6 +112,7 @@ impl Actor {
             bubble: None,
             excluded: false,
             previous: None,
+            loot: None,
         }
     }
     fn pose(&self, now: Instant, talk: bool, names: bool, width: i32) -> Paint {
@@ -140,13 +145,22 @@ impl Actor {
         if self.window.is_null() {
             self.window = CreateWindowExW(
                 WS_EX_LAYERED
-                    | WS_EX_TRANSPARENT
+                    | if self.loot.is_some() {
+                        0
+                    } else {
+                        WS_EX_TRANSPARENT
+                    }
                     | WS_EX_NOACTIVATE
                     | WS_EX_TOOLWINDOW
                     | WS_EX_TOPMOST,
                 w!("STATIC"),
                 w!("Tosba"),
-                WS_POPUP,
+                WS_POPUP
+                    | if self.loot.is_some() {
+                        0x100 /* SS_NOTIFY */
+                    } else {
+                        0
+                    },
                 0,
                 0,
                 1,
@@ -175,7 +189,17 @@ impl Drop for Actor {
 }
 
 // One reusable DIB for the entire room. Windows retains the last image of each window.
+fn sprite_dpi(percent: u16, monitor: i32) -> i32 {
+    if percent == 0 {
+        monitor.clamp(96, 384)
+    } else {
+        (i32::from(percent) * 96 / 100).clamp(96, 384)
+    }
+}
 struct Surface {
+    dpi: i32,
+    origin: i32,
+    enlarged: Option<Box<Surface>>,
     dc: HDC,
     bmp: HBITMAP,
     old: HGDIOBJ,
@@ -184,6 +208,9 @@ struct Surface {
 }
 impl Surface {
     unsafe fn new() -> Option<Self> {
+        Self::allocate(W, H)
+    }
+    unsafe fn allocate(width: i32, height: i32) -> Option<Self> {
         let dc = CreateCompatibleDC(null_mut());
         if dc.is_null() {
             return None;
@@ -191,8 +218,8 @@ impl Surface {
         let info = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
                 biSize: size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: W,
-                biHeight: -H,
+                biWidth: width,
+                biHeight: -height,
                 biPlanes: 1,
                 biBitCount: 32,
                 ..Default::default()
@@ -208,6 +235,9 @@ impl Surface {
         let old = SelectObject(dc, bmp);
         canvas(dc, 96);
         Some(Self {
+            dpi: 96,
+            origin: 0,
+            enlarged: None,
             dc,
             bmp,
             old,
@@ -215,7 +245,85 @@ impl Surface {
             fonts: Fonts::new(96),
         })
     }
+    unsafe fn scale(&mut self, dpi: i32, origin: i32) -> bool {
+        self.origin = origin;
+        if self.dpi == dpi {
+            return false;
+        }
+        self.enlarged = if dpi == 96 {
+            None
+        } else {
+            Self::allocate(scaled(W, dpi), scaled(H, dpi)).map(Box::new)
+        };
+        self.dpi = if self.enlarged.is_some() { dpi } else { 96 };
+        true
+    }
+    fn top_left(&self, x: i32, bottom: i32) -> POINT {
+        POINT {
+            x: self.origin + scaled(x - self.origin, self.dpi) - scaled(W, self.dpi) / 2,
+            y: bottom - scaled(H, self.dpi),
+        }
+    }
+    unsafe fn paint_loot(&mut self, count: u32) {
+        GdiFlush();
+        let pixels = std::slice::from_raw_parts_mut(self.bits, (W * H) as usize);
+        pixels.fill(0);
+        let rows = [
+            "  ############  ",
+            " #yyooooooooyy# ",
+            "#ygbrbbbbbbbrgy#",
+            "#ogbrbbbbbbbrgo#",
+            "#yggooooooooggy#",
+            "#gggggyyyyggggg#",
+            "######gyyg######",
+            "#ygrrrg##grrrgy#",
+            "#ogrbbgyygrbrgo#",
+            "#ygrrrrrrrrrrgy#",
+            "#gggooooooooggg#",
+            " ############## ",
+        ];
+        for (j, row) in rows.iter().enumerate() {
+            for (i, c) in row.bytes().enumerate() {
+                let rgb = match c {
+                    b'#' => 0x241630,
+                    b'y' => 0xfff4ac,
+                    b'g' => 0xffbe39,
+                    b'o' => 0xb45a19,
+                    b'b' => 0xe26936,
+                    b'r' => 0x892c28,
+                    _ => continue,
+                };
+                for dy in 0..2 {
+                    let k =
+                        (H as usize - 24 + 2 * j + dy) * W as usize + W as usize / 2 - 16 + 2 * i;
+                    pixels[k..k + 2].fill(0xff000000 | rgb);
+                }
+            }
+        }
+        if count > 1 {
+            let r = rect(W / 2 - 18, H - 43, 36, 18);
+            panel(self.dc, r, rgb(0x242130), 6);
+            draw(
+                self.dc,
+                self.fonts.small,
+                TEXT,
+                &format!("×{count}"),
+                r,
+                LINE_TEXT | DT_CENTER,
+            );
+            GdiFlush();
+            for p in &mut pixels[((H - 43) * W) as usize..((H - 24) * W) as usize] {
+                if *p != 0 {
+                    *p |= 0xff000000;
+                }
+            }
+        }
+    }
     unsafe fn paint(&mut self, a: &Actor, p: Paint) {
+        if let Some((_, count)) = a.loot {
+            self.paint_loot(count);
+            return;
+        }
         let dc = self.dc;
         let mid = W / 2;
         let width = p.width.min(W) - 4;
@@ -386,12 +494,16 @@ impl Surface {
             || a.window.is_null()
             || IsWindowVisible(a.window) == 0
         {
-            if a.previous == Some(p) && !a.window.is_null() && IsWindowVisible(a.window) != 0 {
+            if !resized
+                && a.previous == Some(p)
+                && !a.window.is_null()
+                && IsWindowVisible(a.window) != 0
+            {
                 SetWindowPos(
                     a.window,
                     HWND_TOPMOST,
-                    a.x - W / 2,
-                    bottom - H,
+                    self.top_left(a.x, bottom).x,
+                    self.top_left(a.x, bottom).y,
                     0,
                     0,
                     SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER,
@@ -412,15 +524,28 @@ impl Surface {
             SourceConstantAlpha: p.opacity,
             AlphaFormat: AC_SRC_ALPHA as u8,
         };
+        let size = SIZE {
+            cx: scaled(W, self.dpi),
+            cy: scaled(H, self.dpi),
+        };
+        let dc = if let Some(large) = &self.enlarged {
+            SetStretchBltMode(large.dc, COLORONCOLOR as i32);
+            if StretchBlt(
+                large.dc, 0, 0, size.cx, size.cy, self.dc, 0, 0, W, H, SRCCOPY,
+            ) == 0
+            {
+                return false;
+            }
+            large.dc
+        } else {
+            self.dc
+        };
         let ok = UpdateLayeredWindow(
             a.window,
             null_mut(),
-            &POINT {
-                x: a.x - W / 2,
-                y: bottom - H,
-            },
-            &SIZE { cx: W, cy: H },
-            self.dc,
+            &self.top_left(a.x, bottom),
+            &size,
+            dc,
             &POINT::default(),
             0,
             &alpha,
@@ -638,6 +763,50 @@ impl Crew {
             a.previous = None;
         }
     }
+    pub(super) fn loot_click(&self, window: HWND) -> Option<i64> {
+        if window.is_null() {
+            return None;
+        }
+        self.boxes
+            .iter()
+            .find(|a| a.window == window)
+            .and_then(|a| a.loot.map(|v| v.0))
+    }
+    pub(super) unsafe fn draw_ground(&mut self, ground: &[crate::game::GroundLoot]) {
+        let Some((area, sharing, resized)) = self.ground_frame.take() else {
+            return;
+        };
+        let Some(surface) = self.surface.as_mut() else {
+            return;
+        };
+        self.boxes.retain(|a| {
+            ground
+                .iter()
+                .any(|b| a.loot.is_some_and(|(id, _)| id == b.id))
+        });
+        for b in ground {
+            let now = Instant::now();
+            let idx = self
+                .boxes
+                .iter()
+                .position(|a| a.loot.is_some_and(|(id, _)| id == b.id))
+                .unwrap_or_else(|| {
+                    self.boxes.push(Actor::new("", true, &[], now));
+                    self.boxes.len() - 1
+                });
+            let a = &mut self.boxes[idx];
+            if a.loot != Some((b.id, b.count)) {
+                a.loot = Some((b.id, b.count));
+                a.previous = None;
+            }
+            let old = a.x;
+            a.x = area.left + (area.right - area.left) * i32::from(b.position) / 1000;
+            let mut p = a.pose(now, false, false, W);
+            p.opacity = 255;
+            p.dy = 0;
+            surface.present(a, p, old, resized, sharing, area.bottom);
+        }
+    }
     pub(super) unsafe fn update(
         &mut self,
         owner: HWND,
@@ -646,6 +815,7 @@ impl Crew {
         s: &Settings,
     ) {
         let now = Instant::now();
+        self.ground_frame = None;
         let sharing = members
             .iter()
             .any(|m| m.sharing && Some(m.name.as_str()) == me);
@@ -771,11 +941,18 @@ impl Crew {
                     || old.rcWork.left != info.rcWork.left
                     || old.rcWork.right != info.rcWork.right
             });
+            let (mut dx, mut dy) = (96, 96);
+            self.monitor_dpi =
+                if GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dx, &mut dy) == 0 {
+                    dx as i32
+                } else {
+                    GetDpiForWindow(owner) as i32
+                };
             self.bounds = Some((info, now));
         }
         let info = self.bounds.unwrap().0;
         let full = foreground != owner && fullscreen(foreground, info.rcMonitor);
-        let area = if full { info.rcMonitor } else { info.rcWork };
+        let mut area = if full { info.rcMonitor } else { info.rcWork };
         if changed {
             self.foreground = foreground;
             for a in &mut self.actors {
@@ -785,6 +962,7 @@ impl Crew {
         let hide = !preview && self.visibility.hidden(full, s.crew_fullscreen, down);
         if hide {
             self.arena.hide();
+            self.boxes.clear();
             for a in &mut self.actors {
                 a.previous = None;
                 if !a.window.is_null() && IsWindowVisible(a.window) != 0 {
@@ -820,6 +998,9 @@ impl Crew {
         let Some(surface) = &mut self.surface else {
             return;
         };
+        resized |= surface.scale(sprite_dpi(s.sprite_scale, self.monitor_dpi), area.left);
+        area.right = area.left + (area.right - area.left) * 96 / surface.dpi;
+        self.ground_frame = Some((area, sharing, resized));
         let count = self
             .actors
             .iter()
@@ -1284,6 +1465,66 @@ mod tests {
         assert!(!v.hidden(true, true, false));
         assert!(v.hidden(true, true, true));
         assert!(!Visibility::default().hidden(true, false, false));
+    }
+    #[test]
+    fn scaled_loot_is_clickable_only_while_pending() {
+        unsafe {
+            let mut c = Crew::default();
+            let mut cfg = Settings::default();
+            cfg.crew_fullscreen = false;
+            let mut members = room();
+            members.truncate(1);
+            let info = MONITORINFO {
+                rcWork: rect(-30000, -30000, 1920, 1080),
+                ..Default::default()
+            };
+            let ground = [crate::game::GroundLoot {
+                id: 41,
+                position: 500,
+                count: 2,
+                ..Default::default()
+            }];
+            for (pct, dpi) in [
+                (0, 144),
+                (100, 96),
+                (125, 120),
+                (150, 144),
+                (200, 192),
+                (250, 240),
+            ] {
+                cfg.sprite_scale = pct;
+                c.monitor_dpi = 144;
+                c.bounds = Some((info, Instant::now()));
+                c.last = None;
+                c.update(null_mut(), &members, Some("Oyuncu0"), &cfg);
+                c.draw_ground(&ground);
+                let chest = c.boxes[0].window;
+                let hero = c.actors[0].window;
+                assert_eq!(c.loot_click(chest), Some(41));
+                assert_eq!(c.loot_click(hero), None);
+                assert_eq!(
+                    GetWindowLongW(chest, GWL_EXSTYLE) as u32 & WS_EX_TRANSPARENT,
+                    0
+                );
+                for window in [hero, chest] {
+                    let mut rect = RECT::default();
+                    assert_ne!(GetWindowRect(window, &mut rect), 0);
+                    assert_eq!(rect.bottom, info.rcWork.bottom);
+                    assert_eq!(rect.right - rect.left, scaled(W, dpi));
+                    if window == chest {
+                        assert!(
+                            ((rect.left + rect.right) / 2 - (info.rcWork.left + 960)).abs() <= 2
+                        );
+                    }
+                }
+            }
+            let old = c.boxes[0].window;
+            c.last = None;
+            c.update(null_mut(), &members, Some("Oyuncu0"), &cfg);
+            c.draw_ground(&[]);
+            assert!(c.boxes.is_empty());
+            assert_eq!(IsWindow(old), 0);
+        }
     }
     #[test]
     fn solo_without_voice_uses_the_same_actor() {

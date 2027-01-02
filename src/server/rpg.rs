@@ -10,6 +10,7 @@ pub(super) struct Engine {
 
 #[derive(Default)]
 struct State {
+    class: u8,
     session: u64,
     taunt: u8,
     dot: u8,
@@ -29,6 +30,8 @@ struct Seat<'a> {
 
 #[derive(Default)]
 struct Arena {
+    hitters: Vec<(String, u8)>,
+    bonus: bool,
     next_spawn: u64,
     approach_at: u64,
     position: u16,
@@ -198,7 +201,7 @@ impl Arena {
         }
         if self.hp == 0 && now >= self.next_spawn {
             self.spawn(area, seats);
-            self.position = 135 + rand::random::<u16>() % 731;
+            self.position = 140 + rand::random::<u16>() % 17 * 45;
             self.approach_at = now;
             self.next_spawn = now + delay();
             self.idle = None;
@@ -242,6 +245,8 @@ impl Arena {
         if boss {
             self.max_hp *= if self.world_boss { 3 } else { 2 };
         }
+        self.hitters.clear();
+        self.bonus = false;
         self.hp = self.max_hp;
         self.guard = 0;
         self.stun = 0;
@@ -264,9 +269,10 @@ impl Arena {
             .iter()
             .map(|seat| {
                 let state = self.states.entry(seat.id).or_default();
-                if state.session != seat.session {
+                if state.session != seat.session || state.class != seat.hero.class {
                     *state = State {
                         session: seat.session,
+                        class: seat.hero.class,
                         ..Default::default()
                     };
                 }
@@ -287,6 +293,9 @@ impl Arena {
         teamwork(&mut party, self.turn);
         let mut taunt = None;
         for (i, seat) in seats.iter().enumerate() {
+            if self.hp == 0 {
+                break;
+            }
             if party[i].hp == 0 {
                 continue;
             }
@@ -379,6 +388,13 @@ impl Arena {
             f.skill = skill;
             f.crit = crit;
             f.damage = power * percent / 100 * if crit { 2 } else { 1 };
+            if f.damage > 0 {
+                let key = (seat.name.to_lowercase(), h.class);
+                if !self.hitters.contains(&key) {
+                    self.hitters.push(key);
+                }
+                self.bonus |= h.unique(5);
+            }
             if h.unique(0) {
                 let gain = f.damage / 8;
                 restore(f, gain);
@@ -562,6 +578,11 @@ pub(super) fn tick_at(room: &mut Room, now: u64) -> Result<()> {
         b.spectators = spectators;
         b.position = arena.position;
         b.entrance = false;
+        let victory = if b.hp == 0 {
+            Some(room.db.unchecked_transaction()?)
+        } else {
+            None
+        };
         for (&id, f) in seats.iter().zip(&b.party) {
             room.members[&id].game_dirty.set(true);
             let h = room.members.get_mut(&id).unwrap().hero.as_mut().unwrap();
@@ -569,24 +590,31 @@ pub(super) fn tick_at(room: &mut Room, now: u64) -> Result<()> {
                 h.deaths = h.deaths.saturating_add(1);
             }
             h.hp = f.hp;
-            if b.hp == 0 {
-                advance(h, b.boss, area, f.friend);
-                if b.world_boss {
-                    h.gems = h.gems.saturating_add(2);
-                    h.chests[3] = h.chests[3].saturating_add(1);
+            if let Some(tx) = &victory {
+                if arena.hitters.contains(&(f.name.to_lowercase(), h.class)) {
+                    advance(h, b.boss, area, f.friend);
                 }
-                let old = h.chests;
-                if let Some(rarity) = economy::reward(room, id, b.boss, area) {
-                    b.drops.push((f.name.clone(), rarity));
-                }
-                let h = room.members[&id].hero.as_ref().unwrap();
-                if let Some(idx) = h.chests.iter().zip(old).position(|(&v, n)| v > n) {
-                    b.chest = Some((f.name.clone(), idx as u8));
-                }
+                economy::save(tx, &f.name, h)?;
             }
         }
-        if b.hp == 0 && key.0 != 0 {
-            economy::guild_xp(room, key.0, b.boss, seats.len() as u32)?;
+        if let Some(tx) = victory {
+            economy::reward(&tx, &arena.hitters, arena.bonus, &b)?;
+            tx.commit()?;
+            let hitters = std::mem::take(&mut arena.hitters);
+            if key.0 != 0 {
+                economy::guild_xp(room, key.0, b.boss, hitters.len() as u32)?;
+            }
+            for &id in &seats {
+                room.members[&id].game_dirty.set(false);
+            }
+            for (&id, l) in &room.members {
+                if l.hero
+                    .as_ref()
+                    .is_some_and(|h| hitters.contains(&(l.user.name.to_lowercase(), h.class)))
+                {
+                    economy::push(room, id, "Ganimet kutusunu tıklayıp istediğini al.");
+                }
+            }
         }
         let packet = json(&Reply::Battle(b));
         for id in audience {
@@ -611,6 +639,21 @@ mod tests {
         }
     }
 
+    #[test]
+    fn late_joiner_cannot_hit_a_defeated_monster() {
+        let h = Hero::new(0);
+        let mut a = Arena::default();
+        let mut late = seat(2, &h);
+        late.name = "Late";
+        let party = [seat(1, &h), late];
+        a.spawn(0, &party);
+        a.hp = 1;
+        let b = a.round(&party, 0);
+        assert_eq!(b.party[1].damage, 0);
+        assert_eq!(a.hitters, vec![("tosba".into(), 0)]);
+        a.spawn(0, &party);
+        assert!(a.hitters.is_empty());
+    }
     #[test]
     fn hunt_waits_and_approaches_before_damage() {
         let h = Hero::new(0);

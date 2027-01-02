@@ -1,4 +1,11 @@
 include!("bestiary.rs");
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum Loot {
+    Gold(u32),
+    Gems(u32),
+    Chest(u8),
+    Gear(Item),
+}
 use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
 #[serde(default)]
@@ -30,6 +37,8 @@ pub struct Item {
     pub slot: u8,
     pub rarity: u8,
     pub plus: u8,
+    #[serde(default)]
+    pub peak: u8,
     pub kind: u8,
     pub equipped: bool,
     pub locked: bool,
@@ -58,7 +67,18 @@ pub struct Trade {
     pub partner_confirmed: bool,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
+pub struct GroundLoot {
+    pub contents: Vec<Option<Loot>>,
+    pub id: i64,
+    pub position: u16,
+    pub count: u32,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
 pub struct Profile {
+    #[serde(default)]
+    pub slots: [Option<(u32, u8)>; 4],
+    #[serde(default)]
+    pub ground: Vec<GroundLoot>,
     pub hero: Hero,
     pub guild: Guild,
     pub trade: Option<Trade>,
@@ -80,6 +100,7 @@ pub enum Cmd {
     Lock(u64),
     Sell(u64),
     Upgrade(u64),
+    Collect(i64, u8),
     Open(u8),
     Donate,
     Castle,
@@ -299,8 +320,22 @@ impl Item {
     pub fn price(&self) -> u32 {
         self.power() * 4
     }
+    pub fn after_failure(&self) -> u8 {
+        self.plus.max(self.peak).saturating_sub(1).min(self.plus)
+    }
+    pub fn upgrade(&mut self, roll: u32) -> bool {
+        self.peak = self.peak.max(self.plus);
+        if roll < self.chance() {
+            self.plus += 1;
+            self.peak = self.peak.max(self.plus);
+            true
+        } else {
+            self.plus = self.after_failure();
+            false
+        }
+    }
     pub fn chance(&self) -> u32 {
-        [100, 100, 100, 90, 80, 70, 60, 45, 30, 20, 0][self.plus as usize]
+        [95, 90, 85, 75, 65, 55, 45, 35, 25, 15, 0][self.plus.min(10) as usize]
     }
 }
 impl Hero {
