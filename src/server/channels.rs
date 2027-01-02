@@ -458,6 +458,83 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn world_boss_loot_scales_once_per_account() -> Result<()> {
+        use crate::game::{Battle, Loot};
+        let (room, _) = fixture_size(10)?;
+        let mut hits: Vec<_> = (0..10).map(|i| (format!("user{i}"), 0)).collect();
+        hits.push(("user0".into(), 1));
+        let b = Battle {
+            position: 250,
+            boss: true,
+            world_boss: true,
+            ..Default::default()
+        };
+        economy::reward(&room.db, &hits, false, &b)?;
+        let rows = room
+            .db
+            .prepare("SELECT data FROM game_ground")?
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        assert_eq!(rows.len(), 7);
+        let mut totals = [0; 4];
+        for row in rows {
+            let items: Vec<Option<Loot>> = serde_json::from_str(&row)?;
+            assert!(items.len() <= 5);
+            for it in items.into_iter().flatten() {
+                totals[match it {
+                    Loot::Gold(_) => 0,
+                    Loot::Gems(_) => 1,
+                    Loot::Chest(_) => 2,
+                    Loot::Gear(x) => {
+                        assert!(x.class.is_some_and(|v| v < 4));
+                        3
+                    }
+                }] += 1;
+            }
+        }
+        assert_eq!(totals, [1, 1, 20, 10]);
+        for (name, c) in hits {
+            assert_eq!(economy::ground(&room.db, &name, c)?[0].count, 7);
+        }
+        Ok(())
+    }
+    #[test]
+    fn foreign_gear_can_be_collected_but_not_equipped() -> Result<()> {
+        use crate::game::*;
+        let (mut r, _) = fixture()?;
+        r.handle(0, Request::Game(Cmd::Sync))?;
+        r.handle(0, Request::Game(Cmd::Class(0)))?;
+        let hero = r.members.get_mut(&0).unwrap().hero.as_mut().unwrap();
+        assert!(hero.items.iter().all(|x| x.class == Some(0)));
+        hero.level = 100;
+        let it = Item {
+            id: 133,
+            class: Some(2),
+            slot: 5,
+            ..Default::default()
+        };
+        r.db.execute(
+            "INSERT INTO game_ground(position,data) VALUES(400,?)",
+            [serde_json::to_string(&[Some(Loot::Gear(it))])?],
+        )?;
+        let key = r.db.last_insert_rowid();
+        r.db.execute(
+            "INSERT INTO game_rights(box,name,class) VALUES(?,'user0',0)",
+            [key],
+        )?;
+        for cmd in [Cmd::Collect(key, 0), Cmd::Equip(133)] {
+            r.handle(0, Request::Game(cmd))?;
+        }
+        let h = r.members[&0].hero.as_ref().unwrap();
+        assert!(
+            h.items
+                .iter()
+                .any(|x| x.id == 133 && x.class == Some(2) && !x.equipped)
+        );
+        assert!(h.items[0].equipped);
+        Ok(())
+    }
+    #[test]
     fn separate_classes_and_shared_loot() -> Result<()> {
         use crate::game::{Battle, Cmd::*};
         let (mut r, _rx) = fixture()?;
@@ -515,6 +592,14 @@ mod tests {
         r.members.get_mut(&0).unwrap().game_time = 0;
         for i in 1..=4 {
             r.handle(0, Request::Game(Collect(key, i)))?;
+        }
+        let extra = economy::ground(&r.db, "user2", 0)?;
+        assert_eq!(extra.len(), 1);
+        assert_eq!(extra[0].contents.len(), 3);
+        assert_ne!(extra[0].id, key);
+        assert!(economy::ground(&r.db, "user1", 0)?.is_empty());
+        for i in 0..3 {
+            r.handle(2, Request::Game(Collect(extra[0].id, i)))?;
         }
         assert!(economy::ground(&r.db, "user2", 0)?.is_empty());
         let paid = hero(&r, 0);

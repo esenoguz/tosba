@@ -423,7 +423,7 @@ impl Surface {
                     adventure::TINT[*t as usize],
                 ),
                 Loot::Gear(it) => (
-                    format!("+{}  {}", it.plus, it.name()),
+                    format!("{} · +{} {}", it.class_name(), it.plus, it.name()),
                     adventure::TINT[it.rarity as usize],
                 ),
             };
@@ -1424,7 +1424,13 @@ pub(super) unsafe fn hero_portrait(
     bg: u32,
 ) {
     let mut gear = [None; 15];
-    for obj in a.items.iter().filter(|i| i.equipped).chain(preview) {
+    let class = preview.and_then(|it| it.class).unwrap_or(class);
+    for obj in a
+        .items
+        .iter()
+        .filter(|i| i.equipped && class == a.class)
+        .chain(preview)
+    {
         if let Some(slot) = gear.get_mut(obj.slot as usize) {
             *slot = Some((obj.rarity, obj.plus, obj.kind))
         }
@@ -1476,7 +1482,7 @@ pub(super) unsafe fn item_icon(
     size: i32,
     bg: u32,
 ) {
-    let pixels = equipment::icon(class, obj.slot, obj.plus, obj.kind, bg);
+    let pixels = equipment::icon(obj.class.unwrap_or(class), obj.slot, obj.plus, obj.kind, bg);
     let mut info = BITMAPINFO::default();
     info.bmiHeader = BITMAPINFOHEADER {
         biSize: 40,

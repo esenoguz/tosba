@@ -113,7 +113,11 @@ impl Surface {
             dc,
             self.fonts.small,
             rgb(0xc4b6e6),
-            &drop.space,
+            &format!(
+                "{} · {}",
+                crate::game::CLASSES[drop.class.min(3) as usize],
+                drop.space
+            ),
             rect(10, 140, W - 20, 18),
             center,
         );

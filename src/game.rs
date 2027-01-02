@@ -31,6 +31,9 @@ pub struct Hero {
 }
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize, Default)]
 pub struct Item {
+    /// Legacy objects without an affinity remain universal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub class: Option<u8>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cell: Option<u8>,
     pub id: u64,
@@ -310,6 +313,14 @@ pub const BAG_PAGES: usize = 5;
 pub const BAG_PAGE: usize = 24;
 pub const CAPACITY: usize = BAG_PAGES * BAG_PAGE;
 impl Item {
+    pub fn fits(&self, class: u8) -> bool {
+        self.class.is_none_or(|c| c == class)
+    }
+    pub fn class_name(&self) -> &'static str {
+        self.class
+            .and_then(|c| CLASSES.get(c as usize).copied())
+            .unwrap_or("Ortak")
+    }
     pub fn required_level(&self) -> u32 {
         [1, 2, 5, 12, 24, 40, 60][self.rarity.min(6) as usize] + u32::from(self.plus).pow(2) / 4
     }
@@ -405,7 +416,9 @@ impl Hero {
         }
     }
     pub fn qualifies(&self, it: &Item) -> bool {
-        self.level >= it.required_level() && self.available_stat(it) >= it.required_stat()
+        it.fits(self.class)
+            && self.level >= it.required_level()
+            && self.available_stat(it) >= it.required_stat()
     }
     pub fn prepare_bag(&mut self) -> usize {
         let mut removed = 0;
@@ -515,6 +528,26 @@ impl Hero {
 #[cfg(test)]
 mod progression_tests {
     use super::*;
+    #[test]
+    fn affinity_survives_storage_and_old_gear_still_fits() {
+        let mut h = Hero::new(1);
+        h.level = 100;
+        let mut item = Item {
+            slot: 5,
+            equipped: true,
+            ..Default::default()
+        };
+        let legacy = serde_json::to_string(&item).unwrap();
+        assert!(!legacy.contains("class"));
+        assert!(h.qualifies(&serde_json::from_str(&legacy).unwrap()));
+        item.class = Some(2);
+        h.items
+            .push(serde_json::from_slice(&serde_json::to_vec(&item).unwrap()).unwrap());
+        assert_eq!(h.prepare_bag(), 1);
+        assert!(!h.qualifies(&h.items[0]));
+        h.class = 2;
+        assert!(h.qualifies(&h.items[0]));
+    }
     #[test]
     fn chosen_gallery_roster() {
         let mut expected = [

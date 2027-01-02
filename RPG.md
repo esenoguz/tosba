@@ -66,7 +66,9 @@ Görev çubuğundaki kendi karakterine çift tıklayarak ayrı envanter penceres
 
 Silinenin yerine açılanlar dışında her yeni karakter iki takılı eşya, 100 altın ve üç sandıkla başlar. Çantanın beş sayfasında 24’er göz var. Takılı eşyalar dahil 120 eşya taşıyabilirsin. Bir eşyayı boş göze taşıyabilir, başka bir eşyayla yer değiştirebilir veya sayfa numarasına bırakarak o sayfanın ilk boş gözüne gönderebilirsin. Düzenin karakterinle kaydedilir.
 
-Kırmızı ünlemli eşyanın üstüne gelerek gereken seviyeyi ve saldırı ya da savunmayı görebilirsin. Değiştirilecek eşyanın katkısı bu hesapta sayılmaz. Koşulları artık sağlamayan ekipman otomatik olarak çantaya döner.
+Yeni ekipmanlar Warrior, Rogue, Mage veya Priest sınıfına bağlıdır. Her sınıfın olasılığı %25’tir. Başlangıç silahın ve gövdeliğin kendi sınıfına aittir. Önceden sınıfsız kaydedilmiş eşyalar **Ortak** kalır. Takas veya lonca kasası eşyanın sınıfını değiştirmez.
+
+Çantadaki kırmızı W, R, M veya P işareti başka sınıfın eşyasını gösterir. Bu eşyayı toplayabilir, takas edebilir veya lonca kasasına koyabilirsin. Seviyen ve gücün yeterli olsa bile kuşanamazsın. Kırmızı ünlemli eşyanın üstüne gelerek gereken seviyeyi ve saldırı ya da savunmayı görebilirsin. Değiştirilecek eşyanın katkısı bu hesapta sayılmaz. Koşulları artık sağlamayan ekipman otomatik olarak çantaya döner.
 
 Nadirlik sırasıyla başlangıç gereksinimleri 1, 2, 5, 12, 24, 40 ve 60. Geliştirme seviyesi karesinin dörtte biri aşağı yuvarlanarak bu sayıya eklenir. Örneğin +5 Rare zırh için en az 11. seviye ve 16 savunma gerekir. Aynı yuvadaki zırhın katkısı çıkarıldığı için karttaki kullanılabilir savunma toplamdan düşük olabilir.
 
@@ -74,26 +76,28 @@ Nadirlik sırasıyla başlangıç gereksinimleri 1, 2, 5, 12, 24, 40 ve 60. Geli
 
 Yaratığa hasar veren karakterler aynı kutuyu görür. Sadece ses kanalında bulunmak hak vermez. Görev çubuğundaki kutuya tıkla. Üstünde görünen simgeli ödüllerden istediğine tıkla. Her ödül onu ilk alan oyuncuya gider. Kutuyu tekrar tıklarsan liste kapanır, kalan ödüller yerinde durur. Altın, kristal, sandık ve ekipman ayrı alınır. XP ve av sayısı savaşta işlenir. Çantan doluysa eşya kutuda kalır ve başka bir hak sahibi alabilir.
 
+Her farklı saldırgan için bir ekipman ve bir sandık çekilişi yapılır. Dünya bossu ayrıca saldırgan başına bir Kristal sandık bırakır. Altın ve kristal miktarı değişmez. Örneğin dört kişinin vurduğu bir dünya bossundan toplam dört ekipman, dört rastgele sandık ve dört Kristal sandık çıkar. Bunlar herkesin eriştiği tek bir havuzda paylaşılır. Beş satırı aşan ödüller aynı konumda sıradaki kutudan alınır.
+
 Kutuların konumu ve kalan içeriği sunucuda saklanır. Uygulamayı kapatınca silinmez. Aynı konumdaki kutular sayıyla gösterilir, önce en eskisi açılır. Hak sahibi karaktere geri döndüğünde hâlâ alınmamış ödülleri görebilirsin.
 
 ### Geliştirme
 
 Kutulardan ve sandıklardan +0 ile +9 arasında eşyalar çıkabilir. Daha yüksek nadirlik başlangıç seviyesini artırır. +10 yalnızca geliştirmeyle elde edilir.
 
-#### Unique eşya olasılığı
+#### Nadirlik ve beklenen ganimet
 
-| Kaynak | Unique olasılığı | Ortalama sıklık |
+| Her saldırganın çekilişi | Unique olasılığı | Ortalama sıklık |
 | --- | ---: | ---: |
-| Normal yaratıktan doğrudan | %0,00922 | 10.846 avda 1 |
-| Boss veya dünya bossundan doğrudan | %0,0461 | 2.169 avda 1 |
-| Kozmik dışındaki her sandık açılışı | %0,0461 | 2.169 açılışta 1 |
+| Normal yaratıktan doğrudan | %0,02636 | 3.794 avda 1 |
+| Boss veya dünya bossundan doğrudan | %0,1318 | 759 avda 1 |
+| Kozmik dışındaki her sandık açılışı | %0,1318 | 759 açılışta 1 |
 | Kozmik sandık açılışı | %100 | Her açılışta |
 
-Normal yaratık %20 ihtimalle ekipman verir. Boss her zaman ekipman verir. Bu doğrudan ekipmanın nadirlik çekilişinde Unique ihtimali %0,0461 olur. Ayrıca normal yaratık 1/12 ihtimalle, boss ise her seferinde bir sandık bırakır. Bu sandığın Kozmik olma ihtimali %0,0461’tir. Dünya bossu bir Kristal sandık daha bırakır. Ganimet ortaktır ve bu oranlar oyuncu başına tekrarlanmaz. Her çekiliş bağımsızdır.
+Normal avda ekipman olasılığı %20, rastgele sandık olasılığı 1/12’dir. Boss karşılaşmalarında ikisi de garantidir. Temel çekilişte Common %55,9188, Uncommon %23,05, Rare %12,8326, Epic %5,3469, Legendary %2,305, Mythic %0,4149 ve Unique %0,1318. Boss ve sandıkların taban nadirliği ayrıca uygulanır.
 
-Temel çekilişte Common %58,51, Uncommon %23,05, Rare %11,064, Epic %4,61, Legendary %2,305, Mythic %0,4149 ve Unique %0,0461. Boss ve sandıkların asgari nadirlik düzeyleri bu tablonun üzerine uygulanır.
+Günde üç saat tek oturumda avlanan 20.000 sanal karakterin ilk yıl ortalamaları yaklaşık 15.516 normal av, 2.920 boss ve bu bosslar arasında 730 dünya bossudur. Bir katılımcının ortak havuza eklediği beklenen doğrudan ekipman sayısı yılda yaklaşık 6.023’tür. Bunun %18,1795’i Rare veya Epic olur. Üç saatte yaklaşık üç orta seviye eşya eder. Sandıklardan çıkan ekipman bu sayıya eklenir.
 
-Günde tek oturumda üç saat solo av, tam toplama ve tüm sandıkları açma varsayımıyla 20.000 yıllık simülasyonda yılda ortalama 15.516 normal av ve 2.920 boss görüldü. Bunların 730’u dünya bossuydu. p = 0,000461 için normal ve boss ekipmanları, ilave Kristal sandıklar ve üç başlangıç sandığı toplamda (15516/5 + 2920 + 730 + 3) × p Unique verir. Rastgele sandıklar (15516/12 + 2920) × (2p − p²) daha ekler. Toplam beklenti 6,998. Ortak avda tek kutunun ödülleri paylaşılır. Kişi başına garanti yoktur.
+Tüm ödüller toplanıp açılırsa p = 0,001318 için ekipman, ek Kristal sandıklar ve üç başlangıç sandığından beklenen Unique sayısı (15516/5 + 2920 + 730 + 3) × p olur. Rastgele sandıkların katkısı (15516/12 + 2920) × (2p − p²) olur. Toplam beklenti yılda yaklaşık **20 Unique**. Bu tüm sınıfların toplamıdır. Grup avında ödüller kişilere ayrılmaz. Ganimetleri başka bir oyuncu önce alabilir.
 
 Unique ortak kutuya düştüğünde veya kişisel sandıktan çıktığında o sunucuyu görüntüleyen ya da sesine bağlı olan herkese altı saniyelik havai fişekli duyuru gelir. Ortak kutuda kaynak, kişisel sandıkta açan kişinin adı gösterilir. Duyuru almak ganimet hakkı vermez.
 

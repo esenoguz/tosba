@@ -656,7 +656,7 @@ pub(super) fn tick_at(room: &mut Room, now: u64) -> Result<()> {
             let unique = economy::reward(&tx, &arena.hitters, arena.bonus, &b)?;
             tx.commit()?;
             let hitters = std::mem::take(&mut arena.hitters);
-            if let Some(it) = unique {
+            for it in unique {
                 let space = if key.0 == 0 {
                     room.members[&seats[0]].space
                 } else {

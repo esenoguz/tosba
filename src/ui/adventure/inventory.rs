@@ -244,7 +244,11 @@ impl Painter<'_> {
                     self.dc,
                     self.f.small,
                     TEXT,
-                    "!",
+                    if obj.fits(h.class) {
+                        "!"
+                    } else {
+                        &obj.class_name()[..1]
+                    },
                     mark,
                     LINE_TEXT | DT_CENTER,
                 );
@@ -524,7 +528,9 @@ impl Painter<'_> {
         if chosen.is_none() {
             *selected = 0;
         }
-        let target = chosen.filter(|it| !it.equipped).map(|it| it.slot as usize);
+        let target = chosen
+            .filter(|it| !it.equipped && it.fits(h.class))
+            .map(|it| it.slot as usize);
         panel(dc, rect(x, 70, left, bottom - 70), DEEP, 11);
         let first = self.hits.len();
         let trade = deal.is_some() || trading.is_some();
@@ -629,7 +635,10 @@ impl Painter<'_> {
                 0x1e1f22,
             );
             let caption = if preview.is_some() {
-                "Önizleme"
+                preview
+                    .and_then(|it| it.class)
+                    .filter(|c| *c != h.class)
+                    .map_or("Önizleme", |c| CLASSES[c as usize])
             } else {
                 "Kuşanılan"
             };
@@ -763,7 +772,12 @@ impl Painter<'_> {
                 true,
             );
         } else {
-            self.label(f.small, RED, "Koşullar eksik", rect(l, t + 70, half, 28));
+            let reason = if !it.fits(h.class) {
+                format!("Sadece {}", it.class_name())
+            } else {
+                "Koşullar eksik".into()
+            };
+            self.label(f.small, RED, &reason, rect(l, t + 70, half, 28));
         }
         self.button(
             rect(l + half + 6, t + 70, half, 28),

@@ -137,6 +137,7 @@ fn roll(n: u32) -> u32 {
 fn item(name: &str, rarity: u8) -> Item {
     Item {
         id: rand::random::<u64>().max(1),
+        class: Some(rand::random_range(0..4)),
         slot: roll(15) as u8,
         kind: roll(8) as u8,
         owner: name.into(),
@@ -197,11 +198,19 @@ fn levels_and_upgrade_floor() {
     assert!(!old.upgrade(99));
     assert_eq!(old.plus, 7);
 }
-// Preserve the relative weights above Common, including the Cosmic chest roll.
-const UNIQUE_PPM: u32 = 461;
+// Cumulative weights per million, rarest first. Boss and chest floors apply afterwards.
+const GEAR_ODDS: u32 = 5;
+const CHEST_ODDS: u32 = 12;
 fn rarity_at(n: u32) -> u8 {
-    for (tier, factor) in [(6, 1), (5, 10), (4, 60), (3, 160), (2, 400), (1, 900)] {
-        if n < UNIQUE_PPM * factor {
+    for (tier, limit) in [
+        (6, 1318),
+        (5, 5467),
+        (4, 28517),
+        (3, 81986),
+        (2, 210312),
+        (1, 440812),
+    ] {
+        if n < limit {
             return tier;
         }
     }
@@ -211,16 +220,19 @@ fn rarity() -> u8 {
     rarity_at(rand::random_range(0..1_000_000))
 }
 #[test]
-fn annual_unique_expectation_and_relative_weights() {
+fn annual_unique_and_daily_mid_tier_targets() {
     let mut counts = [0; 7];
     for n in 0..1_000_000 {
-        counts[rarity_at(n) as usize] += 1;
+        counts[rarity_at(n) as usize] += 1
     }
-    assert_eq!(counts, [585100, 230500, 110640, 46100, 23050, 4149, 461]);
-    // 20,000 simulated years, daily 3h sessions. Cosmic or a second successful roll.
+    assert_eq!(counts, [559188, 230500, 128326, 53469, 23050, 4149, 1318]);
     let p = counts[6] as f64 / 1e6;
-    let expected = (15516. / 5. + 2920. + 730. + 3.) * p + (15516. / 12. + 2920.) * p * (2. - p);
-    assert!((expected - 7.).abs() < 0.01);
+    let gear = 15516.4 / GEAR_ODDS as f64 + 2920.;
+    let chests = 15516.4 / CHEST_ODDS as f64 + 2920.;
+    let expected = (gear + 730. + 3.) * p + chests * p * (2. - p);
+    assert!((expected - 20.).abs() < 0.01);
+    let middle = gear * f64::from(counts[2] + counts[3]) / 1e6 / 365.;
+    assert!((middle - 3.).abs() < 0.001);
 }
 pub(super) fn announce(r: &Room, space: i64, source: String, it: &Item, class: u8, at: u64) {
     if it.rarity != 6 {
@@ -243,7 +255,7 @@ pub(super) fn announce(r: &Room, space: i64, source: String, it: &Item, class: u
             slot: it.slot,
             kind: it.kind,
             plus: it.plus,
-            class,
+            class: it.class.unwrap_or(class),
         }),
         ..Default::default()
     }));
@@ -290,46 +302,60 @@ pub(super) fn reward(
     hitters: &[(String, u8)],
     bonus: bool,
     b: &Battle,
-) -> Result<Option<Item>> {
+) -> Result<Vec<Item>> {
     if hitters.is_empty() {
-        return Ok(None);
+        return Ok(Vec::new());
     }
     let gold = (b.area as u32 + 1) * if b.boss { 45 } else { 5 };
     let mut items = vec![Some(Loot::Gold(if bonus { gold * 2 } else { gold }))];
     if b.boss {
         items.push(Some(Loot::Gems(if b.world_boss { 3 } else { 1 })))
     }
-    if b.boss || roll(12) == 0 {
-        items.push(Some(Loot::Chest(rarity().max(if b.boss {
-            1 + b.area / 4
-        } else {
-            0
-        }))))
+    // One shared roll per distinct contributor, never a private copy.
+    // A player switching characters mid-fight still contributes just once.
+    for (i, (name, _)) in hitters.iter().enumerate() {
+        if hitters[..i].iter().any(|(prior, _)| prior == name) {
+            continue;
+        }
+        if b.boss || roll(CHEST_ODDS) == 0 {
+            items.push(Some(Loot::Chest(rarity().max(if b.boss {
+                1 + b.area / 4
+            } else {
+                0
+            }))))
+        }
+        if b.world_boss {
+            items.push(Some(Loot::Chest(3)))
+        }
+        if b.boss || roll(GEAR_ODDS) == 0 {
+            items.push(Some(Loot::Gear(rolled_item(
+                "",
+                rarity().max(u8::from(b.boss)),
+            ))))
+        }
     }
-    if b.world_boss {
-        items.push(Some(Loot::Chest(3)))
-    }
-    if b.boss || roll(5) == 0 {
-        items.push(Some(Loot::Gear(rolled_item(
-            "",
-            rarity().max(u8::from(b.boss)),
-        ))))
-    }
-    db.execute(
-        "INSERT INTO game_ground(position,data) VALUES(?1,?2)",
-        (b.position, serde_json::to_string(&items)?),
-    )?;
-    let id = db.last_insert_rowid();
-    for (name, class) in hitters {
+    // The desktop has five clickable rows. Stack overflow boxes at the same
+    // position so existing FIFO and atomic collection rules cover every row.
+    for page in items.chunks(5) {
         db.execute(
-            "INSERT INTO game_rights(box,name,class) VALUES(?1,?2,?3)",
-            (id, name, class),
+            "INSERT INTO game_ground(position,data) VALUES(?1,?2)",
+            (b.position, serde_json::to_string(page)?),
         )?;
+        let id = db.last_insert_rowid();
+        for (name, class) in hitters {
+            db.execute(
+                "INSERT INTO game_rights(box,name,class) VALUES(?1,?2,?3)",
+                (id, name, class),
+            )?;
+        }
     }
-    Ok(items.into_iter().find_map(|loot| match loot {
-        Some(Loot::Gear(it)) if it.rarity == 6 => Some(it),
-        _ => None,
-    }))
+    Ok(items
+        .into_iter()
+        .filter_map(|loot| match loot {
+            Some(Loot::Gear(it)) if it.rarity == 6 => Some(it),
+            _ => None,
+        })
+        .collect())
 }
 fn collect(
     db: &Connection,
@@ -680,6 +706,7 @@ fn apply(r: &mut Room, id: u8, cmd: Cmd) -> Result<String> {
                             fresh.items.push(Item {
                                 slot,
                                 equipped: true,
+                                class: Some(c),
                                 ..item(&name, 0)
                             });
                         }
@@ -716,6 +743,11 @@ fn apply(r: &mut Room, id: u8, cmd: Cmd) -> Result<String> {
             let slot = h.items[i].slot;
             let active = !h.items[i].equipped;
             let it = &h.items[i];
+            ensure!(
+                !active || it.fits(h.class),
+                "Bu eşyayı yalnızca {} kuşanabilir.",
+                it.class_name()
+            );
             ensure!(
                 !active || h.qualifies(it),
                 "Gereken seviye {} · {} {}",

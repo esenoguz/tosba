@@ -1256,7 +1256,7 @@ impl View {
 }
 
 fn item_title(it: &Item) -> String {
-    format!("{} +{}", it.name(), it.plus)
+    format!("{} +{} · {}", it.name(), it.plus, it.class_name())
 }
 fn comparison(hero: &Hero, item: &Item) -> String {
     match hero
@@ -1360,6 +1360,7 @@ fn item_origin_and_power_comparison() {
     offer.plus = 1;
     assert!(comparison(&hero, &offer).contains("-6"));
     offer.slot = 1;
+    offer.class = Some(3);
     assert!(comparison(&hero, &offer).contains("Boş yuva"));
 }
 
@@ -1407,6 +1408,7 @@ impl Ui {
         data.hero.items = (1..=60)
             .map(|id| Item {
                 id,
+                class: Some(if id <= 15 { 0 } else { (id % 4) as u8 }),
                 slot: (id % 15) as u8,
                 equipped: id <= 15,
                 plus: (id % 11) as u8,
