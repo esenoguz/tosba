@@ -28,6 +28,29 @@ pub(super) fn schema(db: &Connection) -> Result<()> {
     Ok(())
 }
 impl Room {
+    pub(super) fn space_scene(&self, id: u8, kind: u8, delay: u64) {
+        let l = &self.members[&id];
+        if !l.player.enabled || !l.opted_in {
+            return;
+        }
+        let Some(visitor) = rpg::visitor(l) else {
+            return;
+        };
+        let packet = json(&Reply::Scene(Scene {
+            visitor: Some(visitor),
+            id: kind,
+            at: crew_ms() + 120 + delay,
+            cast: vec![(l.user.name.clone(), l.player.personality)],
+            friends: false,
+        }));
+        for other in self
+            .members
+            .values()
+            .filter(|other| other.space == l.space && other.player.enabled)
+        {
+            let _ = other.control.try_send(packet.clone());
+        }
+    }
     fn cast(&self, l: &Link) -> Vec<&Link> {
         let mut v: Vec<_> = self
             .members
@@ -65,6 +88,7 @@ impl Room {
             Some(m.user.id) == l.player.partner.get() && l.player.score.get() >= 180
         });
         let packet = json(&Reply::Scene(Scene {
+            visitor: None,
             id,
             at: now + 120,
             cast: v
@@ -117,21 +141,12 @@ impl Room {
                 self.bond(l, m, 0, 0);
             }
         }
-        let visit = self
-            .db
-            .query_row(
-                "SELECT unixepoch()-seen,lost FROM crew_visits WHERE name=?",
-                [l.user.name.to_lowercase()],
-                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, bool>(1)?)),
-            )
-            .ok();
-        let kind = match visit {
-            Some((0..=90, true)) => 95,
-            Some((age, _)) if age >= 86400 => 4,
-            _ if v.len() == 10 => 10,
-            _ if v.len() == 2 => 9,
-            _ if l.player.score.get() >= 180 => 1,
-            _ => [1, 2, 3, 5, 6, 7, 8][(now % 7) as usize],
+        // Voice changes are greetings, never server arrivals.
+        let kind = match v.len() {
+            0 | 1 => return,
+            2 => 9,
+            10 => 10,
+            _ => 1,
         };
         self.show(l, kind, None);
     }
@@ -142,19 +157,9 @@ impl Room {
         }
         let now = crew_ms();
         let v = self.cast(l);
-        self.show(
-            l,
-            if lost {
-                94
-            } else if l.player.level == 3 && now.saturating_sub(l.last_expression) < 3000 {
-                93
-            } else if v.len() == 1 {
-                100
-            } else {
-                92
-            },
-            None,
-        );
+        if !lost && l.player.level == 3 && now.saturating_sub(l.last_expression) < 3000 {
+            self.show(l, 93, None);
+        }
         for m in v {
             if m.user.id != id {
                 self.accrue(l, m, now);
@@ -164,10 +169,6 @@ impl Room {
                 }
             }
         }
-        let _ = self.db.execute(
-            "INSERT OR REPLACE INTO crew_visits VALUES(?,unixepoch(),?)",
-            (l.user.name.to_lowercase(), lost),
-        );
     }
     pub(super) fn beat(&self, id: u8) {
         let l = &self.members[&id];

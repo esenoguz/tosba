@@ -16,6 +16,72 @@ const CLEAR: u32 = 0x010103;
 const W: i32 = 190;
 const H: i32 = 168;
 const SPRITE: i32 = 64;
+// Tick only the open lid and its short firework, then reuse the cached surface.
+fn burst(pixels: &mut [u32], frame: u8) {
+    if !(1..=13).contains(&frame) {
+        return;
+    }
+    let mut dot = |x: i32, y: i32, color: u32| {
+        if (0..W - 1).contains(&x) && (0..H - 1).contains(&y) {
+            let k = (y * W + x) as usize;
+            pixels[k..k + 2].fill(color);
+            pixels[k + W as usize..k + W as usize + 2].fill(color);
+        }
+    };
+    let t = i32::from(frame);
+    for (cx, cy, delay) in [(W / 2, 23, 0), (W / 2 - 54, 29, 2), (W / 2 + 55, 25, 3)] {
+        let age = t - delay;
+        if age <= 0 {
+            continue;
+        }
+        if age <= 3 {
+            for j in 0..6 {
+                dot(
+                    W / 2 + (cx - W / 2) * age / 3,
+                    H - 24 + (cy - H + 24) * age / 3 + j,
+                    0xffffd975,
+                );
+            }
+        } else if age <= 11 {
+            let r = age - 3;
+            for k in 0..16 {
+                let angle = (k as f32 + delay as f32 * 0.22) * std::f32::consts::TAU / 16.;
+                let (dy, dx) = angle.sin_cos();
+                for trail in 0..3 {
+                    let radius = (r * (if k % 2 == 0 { 6 } else { 4 }) - trail * 2) as f32;
+                    let color =
+                        [0xffffdc65, 0xff54f2d0, 0xfffb89ca, 0xffb0a0ff][(k + delay) as usize % 4];
+                    dot(
+                        cx + (radius * dx) as i32,
+                        cy + (radius * dy) as i32 + r * r / 4,
+                        if trail == 0 && r < 5 {
+                            0xfffffaf1
+                        } else if trail > 0 || r > 6 {
+                            (color >> 1 & 0x007f7f7f) | 0xff000000
+                        } else {
+                            color
+                        },
+                    );
+                }
+            }
+        }
+    }
+}
+fn open_frame(start: Instant, now: Instant) -> u8 {
+    1 + (now.saturating_duration_since(start).as_millis() / 92).min(13) as u8
+}
+#[test]
+fn chest_burst_stops_and_keeps_bounds() {
+    let start = Instant::now();
+    let mut buf = vec![0u32; (W * H) as usize];
+    for i in 1..=13 {
+        burst(&mut buf, i);
+    }
+    assert!(buf.iter().any(|x| *x != 0));
+    buf.fill(0);
+    burst(&mut buf, open_frame(start, start + Duration::from_secs(2)));
+    assert!(buf.iter().all(|x| *x == 0));
+}
 
 #[derive(Default)]
 pub(super) struct Crew {
@@ -30,6 +96,7 @@ pub(super) struct Crew {
     trip: travel::Trip,
     muted_warning: u64,
     scene: Option<crate::wire::Scene>,
+    visits: Vec<(crate::wire::Scene, Actor)>,
     actors: Vec<Actor>,
     secret: Option<conversation::Whisper>,
     pulses: std::collections::HashMap<String, conversation::Pulse>,
@@ -129,9 +196,9 @@ impl Actor {
             let t = (now.duration_since(start).as_secs_f32() / EXIT.as_secs_f32()).min(1.);
             ((116. * t * t - 49. * t) as i32, (255. * (1. - t * t)) as u8)
         } else {
-            let t = (now.duration_since(self.arrival).as_secs_f32() / 0.42).min(1.);
+            let t = (now.duration_since(self.arrival).as_secs_f32() / 0.85).min(1.);
             (
-                (64. * (1. - t).powi(3) - 8. * (t * std::f32::consts::PI).sin()) as i32,
+                (22. * (1. - t).powi(2) - 2. * (t * std::f32::consts::PI).sin()) as i32,
                 255,
             )
         };
@@ -273,7 +340,7 @@ impl Surface {
             y: bottom - scaled(H, self.dpi),
         }
     }
-    unsafe fn paint_loot(&mut self, count: u32) {
+    unsafe fn paint_loot(&mut self, count: u32, frame: u8) {
         GdiFlush();
         let pixels = std::slice::from_raw_parts_mut(self.bits, (W * H) as usize);
         pixels.fill(0);
@@ -291,6 +358,13 @@ impl Surface {
             "#gggooooooooggg#",
             " ############## ",
         ];
+        let open = usize::from(frame.min(3)) * 3;
+        if open > 0 {
+            for y in H as usize - 14 - open..H as usize - 11 {
+                let k = y * W as usize + W as usize / 2 - 13;
+                pixels[k..k + 26].fill(if y % 2 == 0 { 0xffffe882 } else { 0xffffb931 });
+            }
+        }
         for (j, row) in rows.iter().enumerate() {
             for (i, c) in row.bytes().enumerate() {
                 let rgb = match c {
@@ -303,12 +377,16 @@ impl Surface {
                     _ => continue,
                 };
                 for dy in 0..2 {
-                    let k =
-                        (H as usize - 24 + 2 * j + dy) * W as usize + W as usize / 2 - 16 + 2 * i;
+                    let k = (H as usize - 24 + 2 * j + dy - if j < 6 { open } else { 0 })
+                        * W as usize
+                        + W as usize / 2
+                        - 16
+                        + 2 * i;
                     pixels[k..k + 2].fill(0xff000000 | rgb);
                 }
             }
         }
+        burst(pixels, frame);
         if count > 1 {
             let r = rect(W / 2 - 18, H - 43, 36, 18);
             panel(self.dc, r, rgb(0x242130), 6);
@@ -390,8 +468,10 @@ impl Surface {
     }
     unsafe fn paint(&mut self, a: &Actor, mut p: Paint) {
         if let Some((_, count)) = a.loot {
-            self.paint_loot(if a.contents.is_some() { 1 } else { count });
-            if let Some(rows) = &a.contents {
+            self.paint_loot(if a.contents.is_some() { 1 } else { count }, p.phase);
+            if p.phase >= 5
+                && let Some(rows) = &a.contents
+            {
                 self.paint_prizes(rows, a.skin as u8);
             }
             return;
@@ -834,12 +914,14 @@ impl Crew {
         let y = (lp >> 16) as i16 as i32 * 96 / dpi;
         let a = self
             .boxes
-            .iter()
+            .iter_mut()
             .find(|a| a.loot.is_some_and(|(k, _)| k == id))?;
         if y >= H - 25 {
             self.expanded = if self.expanded == Some(id) {
                 None
             } else {
+                a.contents = None;
+                a.previous = None;
                 Some(id)
             };
             self.last = None;
@@ -852,6 +934,9 @@ impl Crew {
                 0,
                 SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE,
             );
+            return None;
+        }
+        if a.previous.is_none_or(|p| p.phase < 5) {
             return None;
         }
         let index = (H - 28 - y) / 26;
@@ -878,6 +963,7 @@ impl Crew {
             let old = a.x;
             a.x = area.left + (area.right - area.left) * 3 / 4;
             let mut p = a.pose(Instant::now(), false, false, W);
+            p.phase = open_frame(a.arrival, Instant::now());
             p.opacity = 255;
             p.dy = 0;
             surface.present(a, p, old, resized, sharing, area.bottom);
@@ -903,6 +989,9 @@ impl Crew {
             let a = &mut self.boxes[idx];
             let rows = (self.expanded == Some(b.id)).then_some(&b.contents);
             if a.contents.as_ref() != rows || a.skin != self.loot_class as usize {
+                if rows.is_some() && a.contents.is_none() {
+                    a.arrival = now;
+                }
                 a.contents = rows.cloned();
                 a.skin = self.loot_class as usize;
                 a.previous = None;
@@ -917,6 +1006,9 @@ impl Crew {
                 a.x = a.x.clamp(area.left + W / 2, area.right - W / 2);
             }
             let mut p = a.pose(now, false, false, W);
+            if a.contents.is_some() {
+                p.phase = open_frame(a.arrival, now);
+            }
             p.opacity = 255;
             p.dy = 0;
             surface.present(a, p, old, resized, sharing, area.bottom);
@@ -1055,6 +1147,7 @@ impl Crew {
         let hide = !preview && self.visibility.hidden(full, s.crew_fullscreen, down);
         if hide {
             self.arena.hide();
+            self.visits.clear();
             self.boxes.clear();
             self.expanded = None;
             self.reward = None;
@@ -1068,6 +1161,8 @@ impl Crew {
             return;
         }
         let time = self.time(now);
+        self.visits
+            .retain(|(event, _)| s.crew && time < event.at + stage::duration(event.id));
         if self
             .scene
             .as_ref()
@@ -1138,7 +1233,7 @@ impl Crew {
             && count > 1
             && start > 0
             && self.clock.is_some()
-            && ms < 3200
+            && ms < 4200
             && secret.is_none()
         {
             self.actors
@@ -1147,9 +1242,9 @@ impl Crew {
         } else {
             None
         };
-        let step =
-            ((area.right - area.left).max(600) as f32 * elapsed.as_secs_f32().min(0.3) * 0.48)
-                .max(1.) as i32;
+        let step = (elapsed.as_secs_f32().min(0.15) * if guest.is_some() { 128. } else { 155. })
+            .round()
+            .max(1.) as i32;
         for (i, a) in self.actors.iter_mut().enumerate() {
             if (!s.crew || !s.crew_chat) && a.bubble.take().is_some() {
                 a.previous = None;
@@ -1192,16 +1287,21 @@ impl Crew {
             } else if a.x == i32::MIN {
                 continue;
             }
-            if let Some(scene) = &self.scene {
+            if let Some((scene, _)) = self
+                .visits
+                .iter()
+                .find(|(scene, _)| time >= scene.at && scene.cast[0].0 == a.name)
+            {
+                let home = if old == i32::MIN { center } else { old };
+                stage::perform(scene, time, a, &mut p, area.left, area.right, home);
+            } else if let Some(scene) = &self.scene {
                 stage::perform(scene, time, a, &mut p, area.left, area.right, center);
             }
             if a.departure.is_none() {
                 let chatting = pair.is_some_and(|(first, second)| i == first || i == second);
                 self.arena
                     .style(time, a, &mut p, area, guest.is_none() && !chatting);
-                if !combat && old != i32::MIN && !resized {
-                    a.x = old + (a.x - old).clamp(-step, step);
-                }
+
                 self.arena.social(
                     time,
                     a,
@@ -1211,6 +1311,14 @@ impl Crew {
                     i,
                     count,
                 );
+                if !combat && old != i32::MIN && !resized {
+                    let delta = a.x - old;
+                    if delta.abs() > step {
+                        p.left = delta < 0;
+                        p.rpg.walking = true;
+                    }
+                    a.x = old + delta.clamp(-step, step);
+                }
                 if a.local && self.trial.is_some() {
                     p.rpg.preview(a.skin);
                 }
@@ -1249,6 +1357,28 @@ impl Crew {
                 bottom,
             );
             a.x = logical;
+        }
+        for (scene, a) in &mut self.visits {
+            if time < scene.at || self.actors.iter().any(|b| b.name == a.name) {
+                if !a.window.is_null() {
+                    ShowWindow(a.window, SW_HIDE);
+                }
+                continue;
+            }
+            let old = a.x;
+            let home = area.left
+                + ((area.right - area.left) as i64 * (200 + (a.seed % 601)) as i64 / 1000) as i32;
+            let mut p = a.pose(now, false, s.crew_names, W);
+            stage::perform(scene, time, a, &mut p, area.left, area.right, home);
+            if let Some(f) = &scene.visitor {
+                p.rpg.visitor(f);
+            }
+            if scene.id == 2 {
+                p.opacity = p
+                    .opacity
+                    .min(((scene.at + stage::duration(2) - time) * 255 / 500).min(255) as u8);
+            }
+            surface.present(a, p, old, resized, sharing, area.bottom);
         }
     }
 }
@@ -1624,6 +1754,11 @@ mod tests {
                 c.expanded = None;
                 let click = |y| (scaled(y, dpi) as isize) << 16;
                 assert!(c.choose_loot(41, click(H - 6)).is_none());
+                c.update(null_mut(), &members, Some("Oyuncu0"), &cfg);
+                c.draw_ground(&ground);
+                assert!(c.choose_loot(41, click(H - 39)).is_none());
+                c.boxes[0].arrival = Instant::now() - Duration::from_millis(760);
+                c.last = None;
                 c.update(null_mut(), &members, Some("Oyuncu0"), &cfg);
                 c.draw_ground(&ground);
                 assert!(matches!(

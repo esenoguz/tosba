@@ -272,7 +272,228 @@ impl Painter<'_> {
         ));
     }
 
-    pub(super) unsafe fn inventory(&mut self, h: &Hero, selected: &mut u64, page: &mut usize) {
+    unsafe fn trade_panel(
+        &mut self,
+        h: &Hero,
+        chosen: Option<&Item>,
+        s: &State,
+        deal: Option<&Trade>,
+        index: usize,
+        width: i32,
+    ) {
+        let Self { dc, f, x, .. } = *self;
+        let l = x + 14;
+        let w = width - 28;
+        let me = s.me.as_deref().unwrap_or("");
+        self.label(
+            f.strong,
+            MINT,
+            if deal.is_some() {
+                "Aktif takas"
+            } else {
+                "Takas teklifi"
+            },
+            rect(l, 79, w - 80, 28),
+        );
+        let item = chosen.filter(|it| !it.locked && !it.equipped);
+        if let Some(t) = deal {
+            let mine = t.from == me;
+            for (i, (who, it, ok)) in [
+                (
+                    &t.from,
+                    Some(&t.offer),
+                    if mine {
+                        t.confirmed
+                    } else {
+                        t.partner_confirmed
+                    },
+                ),
+                (
+                    &t.to,
+                    t.want.as_ref(),
+                    if mine {
+                        t.partner_confirmed
+                    } else {
+                        t.confirmed
+                    },
+                ),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let y = 112 + 98 * i as i32;
+                panel(dc, rect(l, y, w, 90), PANEL, 10);
+                self.label(f.strong, TEXT, who, rect(l + 12, y + 3, w - 114, 25));
+                draw(
+                    dc,
+                    f.small,
+                    if ok { MINT } else { GOLD },
+                    if ok { "Onayladı" } else { "Bekliyor" },
+                    rect(l + w - 100, y + 3, 87, 25),
+                    LINE_TEXT | DT_RIGHT,
+                );
+                if let Some(it) = it {
+                    crew::item_icon(dc, h.class, it, l + 9, y + 32, 46, 0x2b2d31);
+                    self.label(
+                        f.strong,
+                        TINT[it.rarity.min(6) as usize],
+                        &item_title(it),
+                        rect(l + 62, y + 27, w - 66, 25),
+                    );
+                    self.label(
+                        f.small,
+                        MUTED,
+                        &format!(
+                            "{} · Güç {} · Sv. {}",
+                            RARITIES[it.rarity as usize],
+                            it.power(),
+                            it.required_level()
+                        ),
+                        rect(l + 62, y + 53, w - 66, 24),
+                    );
+                } else {
+                    self.label(
+                        f.small,
+                        GOLD,
+                        "Karşılıksız hediye",
+                        rect(l + 12, y + 32, w - 18, 36),
+                    );
+                }
+            }
+            if !mine && !t.confirmed {
+                if let Some(it) = item {
+                    self.button(
+                        rect(l, 310, w, 31),
+                        &format!("Karşılık ekle  ·  {}", item_title(it)),
+                        Hit::Send(Cmd::Counter(t.revision, Some(it.id))),
+                        false,
+                    );
+                } else {
+                    self.label(
+                        f.small,
+                        MUTED,
+                        "Karşılık için çantadan bir eşya seç.",
+                        rect(l, 310, w, 30),
+                    );
+                }
+                if t.want.is_some() {
+                    self.button(
+                        rect(l, 346, w, 29),
+                        "Karşılığı kaldır",
+                        Hit::Send(Cmd::Counter(t.revision, None)),
+                        false,
+                    );
+                }
+            }
+            let y = self.h - 102;
+            if self.h >= 570 {
+                draw(
+                    dc,
+                    f.small,
+                    MUTED,
+                    "Teklif değişirse iki oyuncu da yeniden onaylar.",
+                    rect(l, y - 61, w, 51),
+                    WRAP,
+                );
+            }
+            self.button(
+                rect(l, y, w - 95, 36),
+                if t.confirmed {
+                    "Onay bekleniyor"
+                } else {
+                    "Takası onayla"
+                },
+                if t.confirmed {
+                    Hit::Back
+                } else {
+                    Hit::Ask(Cmd::Confirm(t.revision))
+                },
+                !t.confirmed,
+            );
+            self.button(
+                rect(l + w - 88, y, 88, 36),
+                "İptal",
+                Hit::Send(Cmd::Cancel),
+                false,
+            );
+        } else {
+            self.button(
+                rect(l + w - 74, 79, 74, 27),
+                "Geri",
+                Hit::Trade(None),
+                false,
+            );
+            let Some(it) = item else {
+                self.label(
+                    f.small,
+                    MUTED,
+                    "Çantadan kilitsiz bir eşya seç.",
+                    rect(l, 132, w, 32),
+                );
+                return;
+            };
+            panel(dc, rect(l, 119, w, 68), PANEL, 10);
+            crew::item_icon(dc, h.class, it, l + 9, 129, 47, 0x2b2d31);
+            self.label(
+                f.strong,
+                TINT[it.rarity.min(6) as usize],
+                &item_title(it),
+                rect(l + 65, 128, w - 69, 24),
+            );
+            self.label(
+                f.small,
+                MUTED,
+                "Teklif için oyuncuya tıkla",
+                rect(l + 65, 153, w - 69, 22),
+            );
+            let others: Vec<_> = s.members.iter().filter(|m| m.name != me).collect();
+            if others.is_empty() {
+                draw(
+                    dc,
+                    f.body,
+                    MUTED,
+                    "Sunucuda başka bir oyuncu çevrimiçi olduğunda teklif gönderebilirsin.",
+                    rect(l, 212, w, 100),
+                    WRAP,
+                );
+            }
+            let step = if self.h >= 570 { 7 } else { 5 };
+            let n = index.min(others.len().saturating_sub(1) / step);
+            for (i, m) in others.iter().skip(n * step).take(step).enumerate() {
+                self.button(
+                    rect(l, 200 + i as i32 * 41, w, 35),
+                    &m.name,
+                    Hit::Send(Cmd::Offer(it.id, m.name.clone())),
+                    false,
+                );
+            }
+            if n > 0 {
+                self.button(
+                    rect(l, self.h - 92, 88, 29),
+                    "Önceki",
+                    Hit::Trade(Some(n - 1)),
+                    false,
+                );
+            }
+            if (n + 1) * step < others.len() {
+                self.button(
+                    rect(l + w - 88, self.h - 92, 88, 29),
+                    "Sonraki",
+                    Hit::Trade(Some(n + 1)),
+                    false,
+                );
+            }
+        }
+    }
+    pub(super) unsafe fn inventory(
+        &mut self,
+        h: &Hero,
+        selected: &mut u64,
+        page: &mut usize,
+        state: &State,
+        deal: Option<&Trade>,
+        trading: Option<usize>,
+    ) {
         let Self {
             dc,
             f,
@@ -305,44 +526,50 @@ impl Painter<'_> {
         }
         let target = chosen.filter(|it| !it.equipped).map(|it| it.slot as usize);
         panel(dc, rect(x, 70, left, bottom - 70), DEEP, 11);
-        self.label(
-            f.strong,
-            TEXT,
-            &format!("{}   ·   Sv. {}", CLASSES[h.class as usize], h.level),
-            rect(x + 13, 74, left - 22, 31),
-        );
-        self.button(
-            rect(x + left - 101, 74, 91, 29),
-            "Ayrıntılar",
-            Hit::Tab(0),
-            false,
-        );
         let first = self.hits.len();
-        for (i, slot) in LEFT.into_iter().chain(RIGHT).chain(LOWER).enumerate() {
-            let (sx, sy) = if i < 12 {
-                (
-                    if i < 6 { x + 9 } else { x + left - col - 9 },
-                    y + i as i32 % 6 * side,
-                )
-            } else {
-                (
-                    center - side * 3 / 2 + (i as i32 - 12) * side + 3,
-                    y + 5 * side,
-                )
-            };
-            let item = h
-                .items
-                .iter()
-                .find(|o| o.equipped && o.slot as usize == slot);
-            self.cell(
-                h,
-                0,
-                rect(sx, sy, col, col),
-                item,
-                Some(slot),
-                *selected,
-                target,
+        let trade = deal.is_some() || trading.is_some();
+        if trade {
+            self.trade_panel(h, chosen, state, deal, trading.unwrap_or(0), left);
+        } else {
+            self.label(
+                f.strong,
+                TEXT,
+                &format!("{}   ·   Sv. {}", CLASSES[h.class as usize], h.level),
+                rect(x + 13, 74, left - 22, 31),
             );
+            self.button(
+                rect(x + left - 101, 74, 91, 29),
+                "Ayrıntılar",
+                Hit::Tab(0),
+                false,
+            );
+
+            for (i, slot) in LEFT.into_iter().chain(RIGHT).chain(LOWER).enumerate() {
+                let (sx, sy) = if i < 12 {
+                    (
+                        if i < 6 { x + 9 } else { x + left - col - 9 },
+                        y + i as i32 % 6 * side,
+                    )
+                } else {
+                    (
+                        center - side * 3 / 2 + (i as i32 - 12) * side + 3,
+                        y + 5 * side,
+                    )
+                };
+                let item = h
+                    .items
+                    .iter()
+                    .find(|o| o.equipped && o.slot as usize == slot);
+                self.cell(
+                    h,
+                    0,
+                    rect(sx, sy, col, col),
+                    item,
+                    Some(slot),
+                    *selected,
+                    target,
+                );
+            }
         }
         self.label(
             f.strong,
@@ -387,61 +614,63 @@ impl Painter<'_> {
                 }
                 _ => None,
             });
-        let preview = hover.filter(|o| !o.equipped);
-        let portrait = (left - 2 * col - 24).min(5 * side - 36);
-        let top = y + (5 * side - portrait - 24) / 2;
-        crew::hero_portrait(
-            dc,
-            h,
-            h.class,
-            preview,
-            center - portrait / 2,
-            top,
-            portrait,
-            0x1e1f22,
-        );
-        let caption = if preview.is_some() {
-            "Önizleme"
-        } else {
-            "Kuşanılan"
-        };
-        draw(
-            dc,
-            f.small,
-            if preview.is_some() { GOLD } else { MUTED },
-            caption,
-            rect(center - 60, top + portrait, 120, 23),
-            LINE_TEXT | DT_CENTER,
-        );
-        draw(
-            dc,
-            f.small,
-            MINT,
-            &format!(
-                "Can {} · Saldırı {} · Savunma {}",
-                h.max_hp(),
-                h.attack(),
-                h.defense()
-            ),
-            rect(x + 3, y + 6 * side, left - 6, 28),
-            LINE_TEXT | DT_CENTER,
-        );
-        if height >= 600 {
-            let y = bottom - 47;
-            let next = h.next_xp().max(1);
-            panel(dc, rect(x + 18, y, left - 36, 5), FIELD, 2);
-            let fill = ((left - 36) as u64 * h.xp.min(next) as u64 / next as u64) as i32;
-            if fill > 0 {
-                panel(dc, rect(x + 18, y, fill, 5), MINT, 2);
-            }
+        if !trade {
+            let preview = hover.filter(|o| !o.equipped);
+            let portrait = (left - 2 * col - 24).min(5 * side - 36);
+            let top = y + (5 * side - portrait - 24) / 2;
+            crew::hero_portrait(
+                dc,
+                h,
+                h.class,
+                preview,
+                center - portrait / 2,
+                top,
+                portrait,
+                0x1e1f22,
+            );
+            let caption = if preview.is_some() {
+                "Önizleme"
+            } else {
+                "Kuşanılan"
+            };
             draw(
                 dc,
                 f.small,
-                MUTED,
-                &format!("{} / {} XP", h.xp, next),
-                rect(x, y + 9, left, 27),
+                if preview.is_some() { GOLD } else { MUTED },
+                caption,
+                rect(center - 60, top + portrait, 120, 23),
                 LINE_TEXT | DT_CENTER,
             );
+            draw(
+                dc,
+                f.small,
+                MINT,
+                &format!(
+                    "Can {} · Saldırı {} · Savunma {}",
+                    h.max_hp(),
+                    h.attack(),
+                    h.defense()
+                ),
+                rect(x + 3, y + 6 * side, left - 6, 28),
+                LINE_TEXT | DT_CENTER,
+            );
+            if height >= 600 {
+                let y = bottom - 47;
+                let next = h.next_xp().max(1);
+                panel(dc, rect(x + 18, y, left - 36, 5), FIELD, 2);
+                let fill = ((left - 36) as u64 * h.xp.min(next) as u64 / next as u64) as i32;
+                if fill > 0 {
+                    panel(dc, rect(x + 18, y, fill, 5), MINT, 2);
+                }
+                draw(
+                    dc,
+                    f.small,
+                    MUTED,
+                    &format!("{} / {} XP", h.xp, next),
+                    rect(x, y + 9, left, 27),
+                    LINE_TEXT | DT_CENTER,
+                );
+            }
         }
         let t = 105 + 4 * pitch + 3;
         panel(dc, rect(right, t, width, bottom - t), PANEL, 9);
@@ -510,6 +739,21 @@ impl Painter<'_> {
             );
             return;
         }
+        if trade {
+            draw(
+                dc,
+                f.small,
+                MUTED,
+                if deal.is_none() {
+                    "Teklifi iletmek için soldan oyuncu seç."
+                } else {
+                    "Teklifin ayrıntılarını soldan kontrol et."
+                },
+                rect(l, t + 78, inner, 44),
+                WRAP,
+            );
+            return;
+        }
         let half = (inner - 6) / 2;
         if ok || it.equipped {
             self.button(
@@ -542,13 +786,19 @@ impl Painter<'_> {
         }
         if !it.locked && !it.equipped {
             self.button(
-                rect(l, t + 136, half, 28),
+                rect(l, t + 136, inner * 2 / 5, 28),
                 "Lonca kasası",
                 Hit::Ask(Cmd::Deposit(it.id)),
                 false,
             );
             self.button(
-                rect(l + half + 6, t + 136, half, 28),
+                rect(l + inner * 2 / 5 + 5, t + 136, inner * 3 / 10 - 6, 28),
+                "Takas",
+                Hit::Trade(Some(0)),
+                false,
+            );
+            self.button(
+                rect(l + inner * 7 / 10 + 4, t + 136, inner * 3 / 10 - 4, 28),
                 &format!("Sat · {}", it.price()),
                 Hit::Ask(Cmd::Sell(it.id)),
                 false,

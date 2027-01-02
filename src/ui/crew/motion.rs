@@ -180,7 +180,7 @@ impl Actor {
         } else {
             self.origin
         };
-        let stride = step.saturating_mul(2).max(1);
+        let stride = step.max(1);
         self.x = from + (target - from).clamp(-stride, stride);
         self.origin = self.x;
         self.returning = true;
@@ -190,18 +190,18 @@ impl Actor {
         } else {
             distance < 0
         };
-        p.phase = (ms / 95 % 8) as u8;
+        p.phase = (ms / 180 % 8) as u8;
         let t = ms + slot as u64 * 73;
         if self.x != target {
-            p.frame = STEPS[(t / 95 % 4) as usize];
-            p.dy -= jump(t, 290, 6);
+            p.frame = STEPS[(t / 175 % 4) as usize];
+            p.dy -= jump(t, 620, 2);
             p.fx = Fx::Spark;
         } else {
             p.frame = if (t / 260) % 2 == 0 { 5 } else { 8 };
             p.dy -= jump(
                 t,
-                if distance == 0 { 500 } else { 390 },
-                if distance == 0 { 14 } else { 10 },
+                if distance == 0 { 980 } else { 840 },
+                if distance == 0 { 5 } else { 3 },
             );
             p.fx = if distance == 0 {
                 Fx::Star

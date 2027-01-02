@@ -334,6 +334,8 @@ impl VoiceRights {
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Scene {
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub visitor:Option<Box<crate::game::Fighter>>,
     pub id: u8,
     pub at: u64,
     pub cast: Vec<(String, u8)>,

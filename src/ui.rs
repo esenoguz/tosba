@@ -4,6 +4,7 @@
 
 mod adventure;
 mod crew;
+mod display;
 mod handoff;
 mod image_edit;
 pub(crate) mod instance;
@@ -505,7 +506,7 @@ impl Ui {
             (CLIP, rect(side + 22, height - 59, 34, 36)),
             (CHAT, rect(side + 62, height - 53, end - side - 129, 24)),
             (SEND, rect(end - 60, height - 59, 36, 36)),
-            (VOICE, rect(side - 48, height - 127, 38, 29)),
+            (VOICE, rect(side - 54, height - 127, 44, 29)),
             (MUTE, rect(side - 115, height - 46, 34, 36)),
             (DEAFEN, rect(side - 80, height - 46, 34, 36)),
             (SCREEN, rect(RAIL + 10, height - 96, side - RAIL - 20, 34)),
@@ -1640,20 +1641,21 @@ impl Ui {
             let hot = self.hover.get() == item.hwndItem
                 || item.itemState & (ODS_SELECTED | ODS_FOCUS) != 0;
             panel(dc, r, DOCK, 0);
-            if hot {
-                panel(dc, r, rgb(0xd63b47), 8);
-            }
-            let fg = if hot { TEXT } else { rgb(0xff737b) };
-            let (cx, cy) = (r.right / 2, r.bottom / 2);
-            for i in -11i32..=11 {
-                let y = cy - 5 + i * i / 27;
-                panel(
-                    dc,
-                    rect(cx + i, y, 2, if i.abs() >= 7 { 6 } else { 3 }),
-                    fg,
-                    1,
-                );
-            }
+            let pressed = item.itemState & ODS_SELECTED != 0;
+            let bg = if pressed { 0xbc293b } else if hot { 0xe03d50 } else { 0x4b2933 };
+            panel(dc, rect(0, 1, r.right, r.bottom - 2), rgb(bg), 13);
+            let fg = if hot { TEXT } else { rgb(0xff8996) };
+            let (cx, cy) = (r.right / 2, r.bottom / 2 + i32::from(pressed));
+            // Curved receiver with short, angled earpieces.
+            let outline = [(-11,1),(-9,-2),(-5,-4),(0,-5),(5,-4),(9,-2),(11,1),(11,4),(7,6),(5,5),(5,1),(2,0),(-2,0),(-5,1),(-5,5),(-7,6),(-11,4)];
+            let points = outline.map(|(x,y)| POINT { x: cx+x, y: cy+y });
+            let brush = CreateSolidBrush(fg);
+            let before = SelectObject(dc,brush);
+            let pen = SelectObject(dc,GetStockObject(NULL_PEN));
+            Polygon(dc,points.as_ptr(),points.len() as i32);
+            SelectObject(dc,pen);
+            SelectObject(dc,before);
+            DeleteObject(brush);
             RestoreDC(dc, saved);
             return;
         }
@@ -1889,24 +1891,8 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                 y: scaled(540, ui.dpi.get()),
             };
         }
-        WM_DPICHANGED => {
-            let dpi = (wp & 0xffff) as i32;
-            ui.dpi.set(dpi);
-            let old = ui.fonts.replace(Fonts::new(dpi));
-            ui.apply_font();
-            drop(old);
-            let r = &*(lp as *const RECT);
-            SetWindowPos(
-                hwnd,
-                null_mut(),
-                r.left,
-                r.top,
-                r.right - r.left,
-                r.bottom - r.top,
-                SWP_NOZORDER | SWP_NOACTIVATE,
-            );
-            ui.layout();
-        }
+        WM_DPICHANGED => ui.match_display(Some((*(lp as *const RECT), (wp & 0xffff) as i32))),
+        WM_EXITSIZEMOVE | WM_DISPLAYCHANGE | WM_SETTINGCHANGE if !ui.child(WIN_CLOSE).is_null() => ui.match_display(None),
         WM_CTLCOLOREDIT | WM_CTLCOLORSTATIC
             if textbox::FIELDS.contains(&GetDlgCtrlID(lp as HWND)) =>
         {
@@ -2164,9 +2150,7 @@ pub fn run(bridge: Bridge) -> Result<()> {
             ..Default::default()
         };
         ensure!(RegisterClassW(&class) != 0, "Tosba penceresi kaydedilemedi");
-        let dpi = GetDpiForSystem() as i32;
-        let mut work = RECT::default();
-        SystemParametersInfoW(SPI_GETWORKAREA, 0, (&mut work as *mut RECT).cast(), 0);
+        let (work, dpi) = display::launch();
         let width = scaled(1190, dpi).min((work.right - work.left).max(scaled(800, dpi)));
         let height = scaled(780, dpi).min((work.bottom - work.top).max(scaled(540, dpi)));
         let hwnd = CreateWindowExW(
@@ -2191,7 +2175,6 @@ pub fn run(bridge: Bridge) -> Result<()> {
             (&dark as *const i32).cast(),
             size_of::<i32>() as u32,
         );
-        let dpi = GetDpiForWindow(hwnd).max(96) as i32;
         let rounded: i32 = 2;
         let region_fallback =
             DwmSetWindowAttribute(hwnd, 33, (&rounded as *const i32).cast(), 4) < 0;

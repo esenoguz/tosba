@@ -13,7 +13,7 @@ pub(super) const TINT: [u32; 7] = [
     rgb(0xff847d),
     rgb(0x67ede6),
 ];
-const TABS: [&str; 13] = [
+const TABS: [&str; 11] = [
     "Kahraman",
     "Yetenekler",
     "Bölgeler",
@@ -22,11 +22,9 @@ const TABS: [&str; 13] = [
     "Yoldaş",
     "Lonca",
     "Lonca kasası",
-    "Takas",
     "Sıralama",
-    "Başarımlar",
     "Yaratıklar",
-    "Masaüstü",
+    "Ayarlar",
 ];
 const ROLES: [&str; 4] = [
     "Ön safta hasarı üstlenir ve takımı korur.",
@@ -47,6 +45,7 @@ enum Hit {
     Close,
     Tab(usize),
     Page(usize),
+    Trade(Option<usize>),
     Pick(u64),
     Send(Cmd),
     Ask(Cmd),
@@ -57,6 +56,7 @@ pub(super) struct View {
     pub(super) open: bool,
     data: Option<Profile>,
     tab: usize,
+    trading: Option<usize>,
     creating: bool,
     look: u8,
     drag: Option<u64>,
@@ -96,12 +96,16 @@ impl View {
             self.ask = None;
             self.hits.clear();
         }
+        if p.trade.is_some() || self.data.as_ref().is_some_and(|d| d.trade.is_some()) {
+            self.trading = None;
+        }
         self.data = Some(p);
     }
     fn reset(&mut self, tab: usize) {
         self.binding = false;
         self.warning.clear();
         self.tab = tab;
+        self.trading = None;
         self.creating = false;
         self.drag = None;
         self.look = 0;
@@ -368,16 +372,10 @@ impl Ui {
                 Hit::Tab(t) => v.reset(t),
                 Hit::Page(n) => {
                     v.page = n;
-                    if v.tab != 8 {
-                        v.item = 0;
-                    }
+                    v.item = 0;
                 }
-                Hit::Pick(id) => {
-                    v.item = id;
-                    if v.tab == 8 {
-                        v.page = 0;
-                    }
-                }
+                Hit::Pick(id) => v.item = id,
+                Hit::Trade(index) => v.trading = index,
                 Hit::Ask(c) => v.ask = Some(c),
                 Hit::Back => {}
                 Hit::Send(c) => {
@@ -555,16 +553,14 @@ impl View {
                 (1, "\u{e945}"),
                 (6, "\u{e716}"),
                 (7, "\u{e8b7}"),
-                (8, "\u{e8ab}"),
-                (9, "\u{e9d9}"),
-                (10, "\u{e735}"),
-                (12, "\u{e7f4}"),
+                (8, "\u{e9d9}"),
+                (10, "\u{e713}"),
             ];
-            let stride = (width - 36) / 8;
+            let stride = (width - 36) / 6;
             for (k, (i, icon)) in tabs.into_iter().enumerate() {
-                let l = (width - 8 * stride) / 2 + k as i32 * stride;
+                let l = (width - 6 * stride) / 2 + k as i32 * stride;
                 let r = rect(l + 2, y + 5, stride - 4, footer - 15);
-                let selected = self.tab == i || i == 3 && matches!(self.tab, 0 | 2 | 4 | 5 | 11);
+                let selected = self.tab == i || i == 3 && matches!(self.tab, 0 | 2 | 4 | 5 | 9);
                 let hover = p.hot == Some(p.hits.len());
                 let color = if selected {
                     MINT
@@ -619,7 +615,7 @@ impl View {
                     rect(l, if tall { y + 32 } else { y + 6 }, stride, 25),
                     LINE_TEXT | DT_CENTER,
                 );
-                if i == 8 && data.trade.is_some() {
+                if i == 3 && data.trade.is_some() {
                     panel(dc, rect(l + stride - 16, y + 9, 7, 7), GOLD, 3);
                 }
                 p.hits.push((r, Hit::Tab(i)));
@@ -675,7 +671,7 @@ impl View {
                 rect(x, height - 43, w, 38),
             );
         }
-        if a.level == 0 && self.tab != 0 && self.tab != 11 && self.tab != 12 {
+        if a.level == 0 && self.tab != 0 && self.tab != 9 && self.tab != 10 {
             p.hint("Önce Kahraman sekmesinden bir sınıf seç.");
             return;
         }
@@ -743,7 +739,7 @@ impl View {
                 }
                 if height >= 570 {
                     let step = (ww - 12) / 2;
-                    for (j, i) in [4, 5, 2, 11].into_iter().enumerate() {
+                    for (j, i) in [4, 5, 2, 9].into_iter().enumerate() {
                         p.button(
                             rect(
                                 l + (j as i32 % 2) * (step + 8),
@@ -928,7 +924,14 @@ impl View {
                 }
             }
 
-            3 => p.inventory(a, &mut self.item, &mut self.page),
+            3 => p.inventory(
+                a,
+                &mut self.item,
+                &mut self.page,
+                s,
+                data.trade.as_ref(),
+                self.trading,
+            ),
             7 => p.vault(a, &g.vault, &mut self.item, admin),
             4 => {
                 p.hint(&format!("Açılan sandık   ·   {}", a.opened));
@@ -1039,156 +1042,6 @@ impl View {
                 p.row(4, 5, "Savaş günlüğü", &g.war, MINT, None, false);
             }
             8 => {
-                if let Some(t) = &data.trade {
-                    p.hint(if t.partner_confirmed {
-                        "Diğer oyuncu onayladı. Onayladığında takas tamamlanacak."
-                    } else if t.confirmed {
-                        "Onayladın. Diğer oyuncunun onayı bekleniyor."
-                    } else {
-                        "Teklif değişirse iki tarafın da yeniden onaylaması gerekir."
-                    });
-                    p.h = height.min(514);
-                    p.row(
-                        0,
-                        6,
-                        &t.from,
-                        &trade_description(a, &t.offer),
-                        TINT[t.offer.rarity.min(6) as usize],
-                        None,
-                        false,
-                    );
-                    p.row(
-                        1,
-                        6,
-                        &t.to,
-                        &t.want
-                            .as_ref()
-                            .map(|it| trade_description(a, it))
-                            .unwrap_or_else(|| "Karşılıksız hediye".into()),
-                        t.want
-                            .as_ref()
-                            .map_or(MINT, |it| TINT[it.rarity.min(6) as usize]),
-                        None,
-                        false,
-                    );
-                    p.button(
-                        rect(x, 238, 176, 32),
-                        if t.confirmed {
-                            "Onay bekleniyor"
-                        } else {
-                            "Takası onayla"
-                        },
-                        if t.confirmed {
-                            Hit::Back
-                        } else {
-                            Hit::Ask(Cmd::Confirm(t.revision))
-                        },
-                        !t.confirmed,
-                    );
-                    p.button(
-                        rect(x + 186, 238, 92, 32),
-                        "İptal",
-                        Hit::Send(Cmd::Cancel),
-                        false,
-                    );
-                    if t.to == me && !t.confirmed {
-                        if t.want.is_some() {
-                            p.button(
-                                rect(x + 288, 238, 158, 32),
-                                "Karşılığı kaldır",
-                                Hit::Send(Cmd::Counter(t.revision, None)),
-                                false,
-                            );
-                        }
-                        let items: Vec<_> = a
-                            .items
-                            .iter()
-                            .filter(|i| !i.locked && !i.equipped)
-                            .collect();
-                        let start = p.pages(&mut self.page, items.len(), 4);
-                        p.label(
-                            f.small,
-                            MUTED,
-                            "Karşılık olarak bir eşya ekleyebilirsin.",
-                            rect(x, 277, w, 25),
-                        );
-                        for (i, it) in items.iter().skip(start).take(4).enumerate() {
-                            p.button(
-                                rect(x, 306 + i as i32 * 39, w, 34),
-                                &trade_description(a, it),
-                                Hit::Send(Cmd::Counter(t.revision, Some(it.id))),
-                                false,
-                            );
-                        }
-                    }
-                } else if let Some(it) = a
-                    .items
-                    .iter()
-                    .find(|i| i.id == self.item && !i.locked && !i.equipped)
-                {
-                    p.hint(&format!(
-                        "{}    ·    Kime teklif edeceksin?",
-                        item_title(it)
-                    ));
-                    let others: Vec<_> = s.members.iter().filter(|m| m.name != me).collect();
-                    let start = p.pages(&mut self.page, others.len(), 6);
-                    for (i, m) in others.iter().skip(start).take(6).enumerate() {
-                        p.button(
-                            rect(x, 112 + i as i32 * 45, w, 38),
-                            &m.name,
-                            Hit::Send(Cmd::Offer(it.id, m.name.clone())),
-                            false,
-                        );
-                    }
-                    if others.is_empty() {
-                        p.label(
-                            f.body,
-                            MUTED,
-                            "Başka bir üye çevrimiçi olduğunda teklif gönderebilirsin.",
-                            rect(x, 119, w, 36),
-                        );
-                    }
-                    p.button(
-                        rect(x, 397, 158, 36),
-                        "Eşyayı değiştir",
-                        Hit::Pick(0),
-                        false,
-                    );
-                } else {
-                    p.hint("Takas için takılı veya kilitli olmayan bir eşya seç.");
-                    let items: Vec<_> = a
-                        .items
-                        .iter()
-                        .filter(|i| !i.locked && !i.equipped)
-                        .collect();
-                    let start = p.pages(&mut self.page, items.len(), 7);
-                    for (i, it) in items.iter().skip(start).take(7).enumerate() {
-                        p.row(
-                            i,
-                            7,
-                            &item_title(it),
-                            &format!(
-                                "{}   ·   Güç {}   ·   {}",
-                                RARITIES[it.rarity.min(6) as usize],
-                                it.power(),
-                                comparison(a, it)
-                            ),
-                            TINT[it.rarity.min(6) as usize],
-                            Some((Hit::Pick(it.id), "Seç")),
-                            false,
-                        );
-                    }
-                    if items.is_empty() {
-                        p.label(
-                            f.body,
-                            MUTED,
-                            "Takas edilebilir eşyan yok.",
-                            rect(x, 120, w, 36),
-                        );
-                    }
-                }
-            }
-            9 => {
                 p.hint("Lonca sıralaması");
                 let start = p.pages(&mut self.page, data.ranks.len(), 7);
                 for (i, (name, level, kills)) in data.ranks.iter().enumerate().skip(start).take(7) {
@@ -1203,7 +1056,7 @@ impl View {
                     );
                 }
             }
-            12 => {
+            10 => {
                 let cfg = settings::get();
                 for (i, (name, on)) in [
                     ("Sosyal animasyonlar", cfg.crew),
@@ -1322,7 +1175,7 @@ impl View {
                     p.label(f.small,MUTED,"Oklarla ekranı sabitle veya otomatik gezintiye dön. Seçilen ekran ayrılırsa ana ekran kullanılır.",rect(l,y+65,ww,30));
                 }
             }
-            11 => {
+            9 => {
                 p.hint(&format!(
                     "{} yaratık   ·   {} bölge",
                     MOBS.len(),
@@ -1374,34 +1227,7 @@ impl View {
                     );
                 }
             }
-            _ => {
-                p.hint(&format!("{} av    ·    {} yenilgi", a.kills, a.deaths));
-                for (i, (name, n, goal)) in [
-                    ("İlk av", a.kills, 1),
-                    ("Usta avcı", a.kills, 100),
-                    ("Dev avcısı", a.bosses, 10),
-                    ("Hazine peşinde", a.opened, 25),
-                    ("Lonca dostu", a.donated, 1000),
-                    ("Efsane", a.level, 75),
-                ]
-                .iter()
-                .enumerate()
-                {
-                    p.row(
-                        i,
-                        6,
-                        name,
-                        &if n >= goal {
-                            "Tamamlandı".into()
-                        } else {
-                            format!("{} / {}", n, goal)
-                        },
-                        if n >= goal { MINT } else { MUTED },
-                        None,
-                        false,
-                    );
-                }
-            }
+            _ => {}
         }
         if let (Some(id), Some((mx, my))) = (self.drag, self.drag_pos)
             && let Some(o) = a.items.iter().find(|o| o.id == id)
@@ -1474,17 +1300,6 @@ fn comparison(hero: &Hero, item: &Item) -> String {
         None => format!("Boş yuva · +{} güç", item.power()),
     }
 }
-fn trade_description(hero: &Hero, item: &Item) -> String {
-    format!(
-        "{} · {} · {} · Güç {} · {}",
-        item_title(item),
-        SLOTS[item.slot.min(14) as usize],
-        RARITIES[item.rarity.min(6) as usize],
-        item.power(),
-        comparison(hero, item)
-    )
-}
-
 fn found_date(epoch: u64) -> String {
     if epoch == 0 || epoch > 253_402_300_799 {
         return "Bilinmiyor".into();
@@ -1682,10 +1497,10 @@ impl Ui {
             .hits
             .iter()
             .filter_map(|(_, h)| if let Hit::Tab(n) = h { Some(*n) } else { None })
-            .take(8)
-            .eq([3, 1, 6, 7, 8, 9, 10, 12]);
+            .take(6)
+            .eq([3, 1, 6, 7, 8, 10]);
         if std::env::var_os("SES_RENDER_PREFS").is_some() {
-            for (tab, path) in [(7, "vault"), (12, "settings")] {
+            for (tab, path) in [(7, "vault"), (10, "settings")] {
                 self.bag.borrow_mut().reset(tab);
                 valid &= self.paint_inventory();
                 if tab == 7 {
@@ -1698,7 +1513,7 @@ impl Ui {
                         .count()
                         == 29;
                 }
-                if tab == 12 {
+                if tab == 10 {
                     valid &= self
                         .bag
                         .borrow()
@@ -1713,8 +1528,31 @@ impl Ui {
                     format!("target/rpg-{path}-wide.raw"),
                 )?;
             }
-            self.bag.borrow_mut().reset(3);
-            self.bag.borrow_mut().item = 16;
+            {
+                let mut v = self.bag.borrow_mut();
+                v.reset(3);
+                v.item = 16;
+                let p = v.data.as_mut().unwrap();
+                p.trade = Some(Trade {
+                    revision: 11,
+                    from: "Ada".into(),
+                    to: state.me.clone().unwrap_or_default(),
+                    offer: p.guild.vault[2].clone(),
+                    want: Some(p.hero.items[16].clone()),
+                    partner_confirmed: true,
+                    confirmed: false,
+                });
+            }
+            valid &= self.paint_inventory();
+            valid &= self
+                .bag
+                .borrow()
+                .hits
+                .iter()
+                .any(|(_, h)| matches!(h, Hit::Ask(Cmd::Confirm(11))));
+            std::fs::copy("target/rpg-floating.raw", "target/rpg-trade.raw")?;
+            self.bag.borrow_mut().data.as_mut().unwrap().trade = None;
+
             valid &= self.paint_inventory();
         }
         self.close_inventory();
@@ -1763,7 +1601,7 @@ impl Ui {
                     std::slice::from_raw_parts(bits as *const u8, 800 * 514 * 4),
                 )?;
             }
-            if i == 12 {
+            if i == 10 {
                 for n in 0..6 {
                     valid &= v
                         .hits
@@ -1776,7 +1614,7 @@ impl Ui {
                     std::slice::from_raw_parts(bits as *const u8, 800 * 514 * 4),
                 )?;
             }
-            if i == 11 {
+            if i == 9 {
                 GdiFlush();
                 std::fs::write(
                     "target/bestiary.raw",

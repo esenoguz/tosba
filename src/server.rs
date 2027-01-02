@@ -193,10 +193,12 @@ impl Room {
         match req {
             Request::Game(cmd) => return economy::command(self, id, cmd),
             Request::Theatre(personality) => {
+                let first=self.members.get(&id).is_some_and(|l|!l.player.enabled);
                 if let Some(l) = self.members.get_mut(&id) {
                     l.player.enabled = true;
                     l.player.personality = personality.min(9);
                 }
+                if first {self.space_scene(id,2,0);}
                 return Ok(());
             }
             Request::GestureFx(k) => {
@@ -641,6 +643,7 @@ impl Room {
         if active != old {
             self.cancel_channel_upload(id)?;
             economy::cancel(self, id);
+            self.space_scene(id,100,0);
         }
         let link = self.members.get_mut(&id).unwrap();
         link.role = role;
@@ -669,6 +672,7 @@ impl Room {
             }))?;
             self.history(active, 0, &control)?;
             self.roster(active);
+            self.space_scene(id,2,1300);
             self.announce_photo(id, false);
         } else {
             self.send_channels(id)?;
@@ -874,6 +878,7 @@ impl Drop for Session {
         room.auth.write().unwrap().remove(&self.username);
         if room.members.contains_key(&self.id) {
             economy::logout(&mut room, self.id);
+            room.space_scene(self.id,100,0);
             room.exit_scene(self.id, true);
         }
         if let Some(old) = room.members.remove(&self.id) {

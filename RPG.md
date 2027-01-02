@@ -4,13 +4,17 @@ Karakterin yoksa oturum açınca oluşturma ekranı otomatik açılır. Sınıf�
 
 Görev çubuğundaki karakterine çift tıkla veya Windows bildirim alanındaki Tosba simgesine sağ tıklayıp **Envanter** seç. **RPG’yi kapat** ile bu cihazda avı ve sosyal animasyonları birlikte durdurabilirsin. **RPG’yi aç** önceki ayarları geri getirir.
 
-Alt çubuktan envanter, yetenekler, lonca, lonca kasası, takas, sıralama, başarımlar ve masaüstü ayarlarını açabilirsin. Karakter yönetimi ve diğer macera seçenekleri **Envanter → Ayrıntılar** içinde. Lonca kasasında kırk göz var. Eşyayı seçerek karakterinde dene. Yöneticiler seçilen eşyayı çekebilir.
+Alt çubuktan envanter, yetenekler, lonca, lonca kasası, sıralama ve ayarları açabilirsin. Karakter yönetimi ve diğer macera seçenekleri **Envanter → Ayrıntılar** içinde. Lonca kasasında kırk göz var. Eşyayı seçerek karakterinde dene. Yöneticiler seçilen eşyayı çekebilir.
 
-**Masaüstü → Avatarların ekranı** satırındaki oklarla tek bir ekran seçebilirsin. Otomatik modda ana ekran Ekran 1 olarak sayılır. İkinci ekran varsa ekip orada başlar ve boşta kaldığında diğer ekranları sırayla ziyaret eder. Savaş ve yerdeki ödüller başlangıç ekranında kalır. Sabitlenen ekran ayrılırsa geçici olarak ana ekran kullanılır.
+[Seviye tablosu](PROGRESSION.md) günde üç saat solo av için hazırlanmıştır. 10. seviye 2. gün, 60. seviye 90. gün ve 100. seviye 365. gün hedeflenir. Mevcut seviye ve birikmiş XP korunur.
+
+Sunucuya girişte paraşüt, ayrılırken kapı animasyonu oynar. Ses kanalında ekip üyeleri birbirini selamlar.
+
+**Ayarlar → Avatarların ekranı** satırındaki oklarla tek bir ekran seçebilirsin. Otomatik modda ana ekran Ekran 1 olarak sayılır. İkinci ekran varsa ekip orada başlar ve boşta kaldığında diğer ekranları sırayla ziyaret eder. Savaş ve yerdeki ödüller başlangıç ekranında kalır. Sabitlenen ekran ayrılırsa geçici olarak ana ekran kullanılır.
 
 Her yaratığın HP’si sabittir. Aynı seviyede orta ekipmanlı bir oyuncu için normal avın hedefi yaklaşık 60 saniye. Daha güçlü ekipman ve takım desteği avı hızlandırır. [100 seviye için ekipman, yaratık HP’si ve sınıf süreleri](DENGE.md).
 
-**Envanter penceresi → Masaüstü** bölümünden sosyal animasyonları ve bu cihazdaki otomatik avı bağımsız açıp kapatabilirsin. İkisi de başlangıçta açık. İkisini de kapatırsan karakterler görünmez. Aynı bölümde adları, üç saniyelik sohbet balonlarını, tam ekran görünürlüğünü ve gösterme kısayolunu ayarlayabilirsin. Otomatik boyut, karakterin bulunduğu monitörün Windows ölçeğini izler. İstersen %100, %125, %150, %175, %200 veya %250 seçebilirsin. Varsayılan kısayol **F8**. Bu kısayol yalnızca görünürlüğü değiştirir. **Avı durdur** hesap genelinde savaşı durdurur.
+**Envanter penceresi → Ayarlar** bölümünden sosyal animasyonları ve bu cihazdaki otomatik avı bağımsız açıp kapatabilirsin. İkisi de başlangıçta açık. İkisini de kapatırsan karakterler görünmez. Aynı bölümde adları, üç saniyelik sohbet balonlarını, tam ekran görünürlüğünü ve gösterme kısayolunu ayarlayabilirsin. Otomatik boyut, karakterin bulunduğu monitörün Windows ölçeğini izler. İstersen %100, %125, %150, %175, %200 veya %250 seçebilirsin. Varsayılan kısayol **F8**. Bu kısayol yalnızca görünürlüğü değiştirir. **Avı durdur** hesap genelinde savaşı durdurur.
 
 Ayarlar → Karakterim bölümündeki kişilik ve arkadaşlık geçmişi RPG kahramanının sosyal tepkilerini belirler. Sınıf seçmeden önce başlangıç görünümünü, sonrasında kahramanın kendi ekipmanını görürsün. Özel mesajların içeriği balonlarda gösterilmez.
 
@@ -72,6 +76,19 @@ Kutuların konumu ve kalan içeriği sunucuda saklanır. Uygulamayı kapatınca 
 
 Kutulardan ve sandıklardan +0 ile +9 arasında eşyalar çıkabilir. Daha yüksek nadirlik başlangıç seviyesini artırır. +10 yalnızca geliştirmeyle elde edilir.
 
+#### Unique eşya olasılığı
+
+| Kaynak | Unique olasılığı | Ortalama sıklık |
+| --- | ---: | ---: |
+| Normal yaratıktan doğrudan | %0,01 | 10.000 avda 1 |
+| Boss veya dünya bossundan doğrudan | %0,05 | 2.000 avda 1 |
+| Kozmik dışındaki her sandık açılışı | %0,05 | 2.000 açılışta 1 |
+| Kozmik sandık açılışı | %100 | Her açılışta |
+
+Normal yaratık %20 ihtimalle ekipman verir. Boss her zaman ekipman verir. Bu doğrudan ekipmanın nadirlik çekilişinde Unique ihtimali %0,05 olur. Ayrıca normal yaratık 1/12 ihtimalle, boss ise her seferinde bir sandık bırakır. Bu sandığın Kozmik olma ihtimali %0,05’tir. Dünya bossu bir Kristal sandık daha bırakır. Ganimet ortaktır ve bu oranlar oyuncu başına tekrarlanmaz. Her çekiliş bağımsızdır.
+
+Unique eşya +3 ile +9 aralığında düşer. Unique çıktığında +9 olma ihtimali %0,1’dir.
+
 | Hedef | +1 | +2 | +3 | +4 | +5 | +6 | +7 | +8 | +9 | +10 |
 |---|---|---|---|---|---|---|---|---|---|---|
 | Başarı | %95 | %90 | %85 | %75 | %65 | %55 | %45 | %35 | %25 | %15 |
@@ -79,6 +96,7 @@ Kutulardan ve sandıklardan +0 ile +9 arasında eşyalar çıkabilir. Daha yüks
 Her denemede altın harcanır. Başarısızlıkta eşya bir seviye düşer ama gördüğü en yüksek seviyenin bir altından daha aşağı inmez. Örneğin +7 görmüş eşya +6’da korunur. +0 altına düşmez. Eski eşyalarda başlangıç zirvesi kayıtlı seviyedir. Koruma takasla ve lonca kasasında da sürer.
 
 - Kilitli veya takılı eşyalar satılamaz, takasa ve lonca kasasına konulamaz. Kilitli eşyalar geliştirilemez.
+- Envanterde kilitsiz ve takılı olmayan bir eşya seç. **Takas** düğmesinden oyuncuyu seçerek teklif gönder. Alan kişi çantasından karşılık seçebilir.
 - Takasta karşılık eklemeden iki taraf da onaylarsa eşya hediye edilir. Karşılık değişirse onaylar sıfırlanır. Bağlantı koparsa veya taraflardan biri sunucu değiştirirse teklif kapanır.
 
 ## Lonca

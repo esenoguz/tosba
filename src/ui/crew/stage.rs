@@ -45,6 +45,17 @@ impl Crew {
         if self.clock.is_none() && scene.at >= 60000 {
             self.clock(scene.at.saturating_sub(120), Instant::now());
         }
+        if matches!(scene.id, 2 | 100) && scene.visitor.is_some() {
+            let name = &scene.cast[0].0;
+            self.visits
+                .retain(|(s, _)| s.cast[0].0 != *name || s.id == 100 && scene.id == 2);
+            if self.visits.len() >= 20 {
+                self.visits.remove(0);
+            }
+            let guest = Actor::new(name, false, &[], Instant::now());
+            self.visits.push((scene, guest));
+            return;
+        }
         self.scene = Some(scene);
     }
 }
@@ -563,6 +574,9 @@ pub(super) fn perform(
     } else {
         (t.min(duration(s.id) - t) as f32 / 520.).min(1.)
     };
+    if s.visitor.is_some() {
+        target = home;
+    }
     let target = target.clamp(left + 32, (right - 32).max(left + 32));
     a.x = home + ((target - home) as f32 * ease) as i32;
     p.dy = -up;
@@ -1364,6 +1378,7 @@ mod tests {
     fn cast(id: u8, count: usize) -> Scene {
         Scene {
             id,
+            visitor: None,
             at: 67000,
             cast: (0..count).map(|i| (format!("P{i}"), i as u8)).collect(),
             friends: true,

@@ -167,6 +167,17 @@ pub(super) fn hunting(l: &super::Link) -> bool {
 pub(super) fn visible(l: &super::Link) -> bool {
     l.hero.is_some() && (l.user.voice || l.desktop.is_some())
 }
+pub(super) fn visitor(l: &super::Link) -> Option<Box<Fighter>> {
+    let h = l.hero.as_ref().filter(|h| h.level > 0)?;
+    Some(Box::new(fighter(&Seat {
+        id: l.user.id,
+        session: l.user.session,
+        name: &l.user.name,
+        partner: None,
+        bond: 0,
+        hero: h,
+    })))
+}
 fn fighter(seat: &Seat<'_>) -> Fighter {
     let h = seat.hero;
     let max_hp = h.max_hp();

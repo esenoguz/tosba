@@ -740,6 +740,43 @@ mod tests {
     }
 
     #[test]
+    fn transitions_belong_to_server_not_voice() -> Result<()> {
+        use crate::game::Cmd;
+        let (mut room, mut rx) = fixture()?;
+        for id in 0..2 {
+            for cmd in [Cmd::Sync, Cmd::Class(0)] {
+                room.handle(id, Request::Game(cmd))?;
+            }
+            room.handle(id, Request::Theatre(0))?;
+        }
+        let is_visit = |r: &Reply| matches!(r,Reply::Scene(s) if matches!(s.id,2|100));
+        assert!(rx[0].drain().iter().any(is_visit));
+        rx[1].drain();
+        room.handle(1, Request::Voice(true))?;
+        room.handle(1, Request::Voice(false))?;
+        assert!(!rx[1].drain().iter().any(is_visit));
+        room.handle(1, Request::CreateSpace("Workshop".into()))?;
+        let events = rx[1].drain();
+        let transitions: Vec<_> = events
+            .iter()
+            .filter_map(|r| {
+                if let Reply::Scene(s) = r {
+                    Some(s.id)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert_eq!(transitions, [100, 2]);
+        assert!(
+            rx[0]
+                .drain()
+                .iter()
+                .any(|r| matches!(r,Reply::Scene(s) if s.id==100))
+        );
+        Ok(())
+    }
+    #[test]
     fn theatre_memory_and_isolation() -> Result<()> {
         let (mut r, mut rx) = fixture()?;
         for id in 0..3 {

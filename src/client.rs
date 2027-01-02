@@ -1083,6 +1083,7 @@ impl Room {
             if muted && mic.muted_peak.swap(false, Ordering::Relaxed) {
                 if let Some(m) = self.users.iter().find(|u| u.id == self.id && u.voice) {
                     self.emit(Event::Scene(Scene {
+                        visitor: None,
                         id: 43,
                         at: 0,
                         cast: vec![(m.name.clone(), 0)],

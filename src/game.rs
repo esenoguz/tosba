@@ -362,6 +362,23 @@ impl Item {
         [95, 90, 85, 75, 65, 55, 45, 35, 25, 15, 0][self.plus.min(10) as usize]
     }
 }
+// XP to advance from levels 1..99. Calibrated in PROGRESSION.md for one 3h session per day.
+const LEVEL_XP: [u32; 99] = [
+    60, 92, 116, 143, 172, 203, 238, 275, 314, 391, 487, 590, 700, 819, 945, 1079, 1221, 1370,
+    1528, 1693, 1865, 2046, 2234, 2430, 2634, 2845, 3064, 3291, 3526, 3768, 4019, 4276, 4542, 4815,
+    5097, 5385, 5682, 5986, 6299, 6618, 6946, 7281, 7624, 7975, 8334, 8700, 9074, 9456, 9845,
+    10243, 10648, 11060, 11481, 11909, 12345, 12789, 13240, 13700, 14167, 14791, 15678, 16635,
+    17644, 18698, 19793, 20927, 22097, 23303, 24544, 25820, 27129, 28471, 29847, 31255, 32697,
+    34170, 35676, 37215, 38785, 40388, 42022, 43689, 45387, 47117, 48880, 50674, 52499, 54357,
+    56247, 58168, 60121, 62106, 64123, 66172, 68252, 70365, 72509, 74685, 76893,
+];
+#[test]
+fn progression_milestones() {
+    assert!(LEVEL_XP.windows(2).all(|a| a[0] < a[1]));
+    for (level, total) in [(10, 1613), (60, 289675), (100, 1959504)] {
+        assert_eq!(LEVEL_XP[..level - 1].iter().sum::<u32>(), total);
+    }
+}
 impl Hero {
     // The old piece in the same slot must never qualify its replacement.
     pub fn available_stat(&self, it: &Item) -> u32 {
@@ -511,7 +528,7 @@ impl Hero {
             .unwrap_or_default() as u8
     }
     pub fn next_xp(&self) -> u32 {
-        40 + self.level * 20
+        LEVEL_XP[(self.level.clamp(1, 99) - 1) as usize]
     }
     pub fn unique(&self, k: u8) -> bool {
         self.items

@@ -470,6 +470,12 @@ impl Canvas<'_> {
 }
 
 impl Layer {
+    pub(super) fn visitor(&mut self, f: &crate::game::Fighter) {
+        self.look = f.look;
+        self.class = f.class;
+        self.gear = f.gear;
+        self.costume = true;
+    }
     pub(super) fn preview(&mut self, skin: usize) {
         self.class = (skin % 4) as u8;
         self.look = (skin / 4) as u8;
