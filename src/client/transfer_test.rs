@@ -763,6 +763,8 @@ async fn rpg_live() -> Result<()> {
             |r| matches!(r,Reply::Profile(v) if v.hero.enabled&&v.hero.class==i as u8),
         )
         .await?;
+        socket.send(json(&Request::Game(Cmd::Desktop(true)))).await?;
+        until(socket,|r|matches!(r,Reply::Battle(b) if b.solo&&b.party.len()==1&&b.max_hp==0)).await?;
         socket.send(json(&Request::Voice(true))).await?;
         until(socket, |r| matches!(r, Reply::VoiceReady(0))).await?;
     }

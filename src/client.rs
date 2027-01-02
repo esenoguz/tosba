@@ -1255,6 +1255,7 @@ impl App {
         }
         room.command(Request::Spaces);
         room.command(Request::SharedCrew);
+        room.command(Request::Game(crate::game::Cmd::Desktop(crate::settings::get().rpg)));
         room.command(Request::Game(crate::game::Cmd::Sync));
         room.command(Request::Theatre(crate::settings::get().personality));
         // Restore the space only. Rejoining voice requires a fresh explicit action.

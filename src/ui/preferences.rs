@@ -18,14 +18,13 @@ pub(super) const SKINS: [&str; 10] = [
     "Lila",
 ];
 const CHARACTER_TAB: usize = 5;
-const SECTIONS: [(&str, &str); 8] = [
+const SECTIONS: [(&str, &str); 7] = [
     ("Hesabım", "\u{e77b}"),
     ("Ses ve mikrofon", "\u{e720}"),
     ("Ekran paylaşımı", "\u{e7f4}"),
     ("Bağlantı", "\u{e701}"),
     ("Oyun içi katman", "\u{e7fc}"),
     ("Karakterim", "\u{e8d4}"),
-    ("Masaüstü ekibi", "\u{e716}"),
     ("Kısayollar", "\u{e765}"),
 ];
 #[derive(Copy, Clone, PartialEq, Eq)]
@@ -54,13 +53,9 @@ enum Key {
     Fps,
     Quality,
     Server,
-    Crew,
-    CrewChat,
     LocateCrew,
     Personality(u8),
     Character(u8),
-    CrewNames,
-    CrewFullscreen,
     CrewBind,
     Overlay,
     GamesOnly,
@@ -117,7 +112,7 @@ const COMMANDS: [(&str, &str, Key); 10] = [
     ("Kulaklığı aç / kapat", "Ctrl + Shift + ", Shortcut(1)),
     ("Ses kanalından ayrıl", "Ctrl + Shift + ", Shortcut(2)),
     ("Bas konuş", "", Bind),
-    ("Masaüstü ekibini göster / gizle", "", CrewBind),
+    ("RPG karakterlerini göster / gizle", "", CrewBind),
     ("Oyun içi katmanı göster / gizle", "", OverlayBind),
     ("Ayarları aç", "Ctrl + ", Shortcut(6)),
     ("Paylaşım listesini yenile", "", Shortcut(9)),
@@ -139,7 +134,7 @@ fn binding(s: &mut Settings, k: Key) -> &mut u32 {
         _ => unreachable!(),
     }
 }
-fn conflict(s: &mut Settings) -> bool {
+pub(super) fn conflict(s: &mut Settings) -> bool {
     let mut used = Vec::new();
     for (_, prefix, k) in COMMANDS {
         let pair = (prefix, *binding(s, k));
@@ -770,115 +765,8 @@ impl Prefs {
                     half,
                 );
                 slider(Opacity, "Opaklık", s.overlay_opacity, right, 289, half);
-                if self.profile.is_some() {
-                    let link = rect(x, y + 366, b, 42);
-                    hits.borrow_mut().push((Tab(6), link));
-                    panel(dc, link, if hot == Some(Tab(6)) { FIELD } else { PANEL }, 7);
-                    txt(
-                        f.strong,
-                        TEXT,
-                        "Oyun içi karakter ayarları",
-                        x + 12,
-                        link.top,
-                        b - 155,
-                        42,
-                    );
-                    let key = key_name(s.crew_key);
-                    draw(
-                        dc,
-                        f.small,
-                        MUTED,
-                        if s.crew { &key } else { "Kapalı" },
-                        rect(link.right - 140, link.top, 100, 42),
-                        LINE_TEXT | DT_RIGHT,
-                    );
-                    draw(
-                        dc,
-                        f.symbols,
-                        MUTED,
-                        "\u{e76c}",
-                        rect(link.right - 32, link.top, 28, 42),
-                        LINE_TEXT | DT_CENTER,
-                    );
-                }
             }
             6 => {
-                panel(dc, rect(x, y + 72, b, 96), rgb(0x1e1f22), 10);
-                for (column, (id, pose)) in [(0, 1), (1, 4), (3, 0), (6, 2), (8, 4)]
-                    .into_iter()
-                    .enumerate()
-                {
-                    let cx = x + (2 * column as i32 + 1) * b / 10;
-                    super::crew::portrait(dc, id, pose, cx - 32, y + 87, 64, 0x1e1f22);
-                }
-                panel(dc, rect(x + 12, y + 151, b - 24, 2), LINE, 0);
-                toggle(Crew, "Karakterleri etkinleştir", x, 181, b, s.crew);
-                if !s.crew {
-                    hint(
-                        "Karakterler masaüstünde ve oyunlarda kapalı. Kısayol ve önizleme devre dışı.",
-                        233,
-                    );
-                } else {
-                    toggle(
-                        CrewNames,
-                        "Kullanıcı adlarını göster",
-                        x,
-                        226,
-                        b,
-                        s.crew_names,
-                    );
-                    toggle(
-                        CrewChat,
-                        "Mesajları 3 saniye balonda göster",
-                        x,
-                        271,
-                        b,
-                        s.crew_chat,
-                    );
-                    toggle(
-                        CrewFullscreen,
-                        "Tam ekran oyunlarda otomatik göster",
-                        x,
-                        316,
-                        b,
-                        !s.crew_fullscreen,
-                    );
-                    let key = key_name(s.crew_key);
-                    select(
-                        CrewBind,
-                        "OYUNDA VE MASAÜSTÜNDE AÇ / KAPAT",
-                        if self.capture == Some(CrewBind) {
-                            "Bir tuşa bas…"
-                        } else {
-                            &key
-                        },
-                        x,
-                        360,
-                        b - 186,
-                    );
-                    let locate = rect(x + b - 174, y + 384, 174, 36);
-                    hits.borrow_mut().push((LocateCrew, locate));
-                    panel(
-                        dc,
-                        locate,
-                        if hot == Some(LocateCrew) {
-                            BRAND
-                        } else {
-                            FIELD
-                        },
-                        7,
-                    );
-                    draw(
-                        dc,
-                        f.strong,
-                        TEXT,
-                        "Karakterimi göster",
-                        locate,
-                        LINE_TEXT | DT_CENTER,
-                    );
-                }
-            }
-            7 => {
                 let mut draft = s.clone();
                 let reset = rect(x + b - 158, y + 63, 158, 30);
                 hits.borrow_mut().push((ResetKeys, reset));
@@ -928,7 +816,7 @@ impl Prefs {
                 let top = y + 74;
                 panel(dc, rect(x, top, b, 92), DEEP, 10);
                 let preview = rect(x + b - 166, top + 27, 150, 38);
-                if s.crew {
+                if s.crew || s.rpg {
                     hits.borrow_mut().push((LocateCrew, preview));
                     panel(
                         dc,
@@ -1092,7 +980,7 @@ impl Prefs {
             6,
         );
         draw(dc, f.strong, TEXT, "Kaydet", save, LINE_TEXT | DT_CENTER);
-        let hint = if self.tab == 7 {
+        let hint = if self.tab == 6 {
             "Değiştirmek için bir tuşa tıkla."
         } else if self.tab == 0 && self.photo.is_some() {
             if self.photo.as_deref() == Some("") {
@@ -1101,7 +989,7 @@ impl Prefs {
                 "Yeni fotoğrafın kaydedilmeye hazır."
             }
         } else if self.tab == CHARACTER_TAB {
-            "Kaydettiğinde arkadaşların da bu karakteri görür."
+            "Sınıf seçince RPG görünümün kullanılır. Kişiliğin aynı kalır."
         } else {
             "Esc ile kaydetmeden çık"
         };
@@ -1194,7 +1082,7 @@ impl Ui {
             });
             if conflict(&mut p.data) {
                 p.error = "Aynı kısayolu iki işlemde kullanamazsın.".into();
-                p.tab = if p.profile.is_some() { 7 } else { 4 };
+                p.tab = if p.profile.is_some() { 6 } else { 4 };
                 self.prefs.replace(Some(p));
                 self.layout();
                 return;
@@ -1305,10 +1193,6 @@ impl Ui {
                 p.skin = Some(id);
                 p.step = 0;
             }
-            Crew => s.crew = !s.crew,
-            CrewNames => s.crew_names = !s.crew_names,
-            CrewChat => s.crew_chat = !s.crew_chat,
-            CrewFullscreen => s.crew_fullscreen = !s.crew_fullscreen,
             Overlay => s.overlay = !s.overlay,
             GamesOnly => s.overlay_games_only = !s.overlay_games_only,
             SpeakersOnly => s.overlay_speakers = !s.overlay_speakers,
@@ -1661,25 +1545,6 @@ impl Ui {
                     ensure!(p.photo.as_deref() == Some(""), "photo removal");
                     p.paint(dc, &Fonts::new(96), w, h);
                     p.photo = None;
-                } else if i == 6 {
-                    ensure!(
-                        p.hits
-                            .iter()
-                            .any(|(k, r)| *k == CrewBind && r.bottom < h - 61)
-                    );
-                    p.data.crew = false;
-                    p.paint(dc, &Fonts::new(96), w, h);
-                    ensure!(
-                        !p.hits
-                            .iter()
-                            .any(|(k, _)| matches!(k, CrewBind | LocateCrew | CrewFullscreen))
-                    );
-                    p.data.crew = true;
-                    p.paint(dc, &Fonts::new(96), w, h);
-                    ensure!(
-                        p.hits.iter().any(|(k, _)| *k == LocateCrew),
-                        "missing desktop preview"
-                    );
                 } else if i == CHARACTER_TAB {
                     ensure!(
                         p.hits.iter().any(|(k, _)| *k == LocateCrew),

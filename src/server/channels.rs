@@ -345,8 +345,8 @@ mod tests {
         }
         let start = Instant::now();
         let mut bytes = 0;
-        for i in 1..=600 {
-            rpg::tick(&mut r)?;
+        for i in 1..=2400 {
+            rpg::tick_at(&mut r, i*1000)?;
             if i % 10 == 0 {
                 economy::checkpoint(&r)
             }
@@ -362,9 +362,9 @@ mod tests {
                 .all(|l| l.hero.as_ref().unwrap().bosses > 0)
         );
         println!(
-            "600 turns, 10 players: {:?}, {} bytes/s/player",
+            "2400 simulated seconds, 10 players: {:?}, {} bytes/s/player",
             start.elapsed(),
-            bytes / 6000
+            bytes / 24000
         );
         Ok(())
     }
@@ -395,7 +395,7 @@ mod tests {
                 Link {
                     hero: None,
                     deal: None,
-                    game_time: 0,
+                    game_time: 0, desktop:None,game_dirty:Default::default(),
                     player: Default::default(),
                     anchor: None,
                     role: if id == 0 { Role::Owner } else { Role::Member },

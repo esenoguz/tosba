@@ -63,9 +63,10 @@ pub(super) fn push(room: &Room, id: u8, msg: &str) {
     }));
 }
 pub(super) fn checkpoint(room: &Room) {
+    if !room.members.values().any(|l|l.game_dirty.get()){return;}
     let flush = || -> Result<()> {
         let tx = room.db.unchecked_transaction()?;
-        for l in room.members.values().filter(|l| l.user.voice) {
+        for l in room.members.values().filter(|l| l.game_dirty.get()) {
             if let Some(h) = &l.hero
                 && h.enabled
             {
@@ -76,10 +77,10 @@ pub(super) fn checkpoint(room: &Room) {
         Ok(())
     };
     if let Err(e) = flush() {
-        eprintln!("RPG save: {e}")
+        eprintln!("RPG save: {e}");return;
     }
     for (&id, l) in &room.members {
-        if l.user.voice && l.hero.as_ref().is_some_and(|h| h.enabled) {
+        if l.game_dirty.replace(false) {
             push(room, id, "")
         }
     }
@@ -509,6 +510,10 @@ pub(super) fn command(r: &mut Room, id: u8, cmd: Cmd) -> Result<()> {
     let Some(l) = r.members.get_mut(&id) else {
         return Ok(());
     };
+    if let Cmd::Desktop(show)=cmd {
+        l.desktop=Some(show);
+        return Ok(());
+    }
     let now = crew_ms();
     if l.game_time > now + 1000 {
         return Ok(());

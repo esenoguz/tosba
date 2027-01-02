@@ -56,6 +56,8 @@ struct Link {
     hero: Option<crate::game::Hero>,
     deal: Option<crate::game::Trade>,
     game_time: u64,
+    desktop: Option<bool>,
+    game_dirty:std::cell::Cell<bool>,
     player: theatre::Player,
     // Only set while browsing another space during an active call or stream.
     anchor: Option<(i64, Role)>,
@@ -795,7 +797,7 @@ fn crew_expressions_are_ephemeral_scoped_and_rate_limited() -> Result<()> {
             Link {
                 hero: None,
                 deal: None,
-                game_time: 0,
+                game_time: 0, desktop:None,game_dirty:Default::default(),
                 player: Default::default(),
                 anchor: None,
                 role: Role::Member,
@@ -1042,7 +1044,7 @@ fn join(
         Link {
             hero: None,
             deal: None,
-            game_time: 0,
+            game_time: 0, desktop:None,game_dirty:Default::default(),
             player: Default::default(),
             anchor: None,
             role,
@@ -1296,7 +1298,7 @@ pub async fn run() -> Result<()> {
             if !room
                 .members
                 .values()
-                .any(|l| l.user.voice && l.hero.as_ref().is_some_and(|h| h.enabled))
+                .any(rpg::visible)
             {
                 room.engine = Default::default();
                 continue;

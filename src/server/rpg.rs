@@ -29,6 +29,11 @@ struct Seat<'a> {
 
 #[derive(Default)]
 struct Arena {
+    next_spawn: u64,
+    approach_at: u64,
+    position: u16,
+    idle: Option<Battle>,
+
     area: u8,
     monster: u8,
     decks: [Vec<u8>; 2],
@@ -145,7 +150,62 @@ fn priest(party: &mut [Fighter], skill: u8, power: u32) {
     }
 }
 
+pub(super) fn hunting(l: &super::Link) -> bool {
+    l.desktop.unwrap_or(l.user.voice) && l.hero.as_ref().is_some_and(|h| h.enabled && h.level > 0)
+}
+pub(super) fn visible(l: &super::Link) -> bool {
+    l.hero.is_some() && (l.user.voice || l.desktop.is_some())
+}
+fn fighter(seat: &Seat<'_>) -> Fighter {
+    let h = seat.hero;
+    let max_hp = h.max_hp();
+    let mut f = Fighter {
+        name: seat.name.into(),
+        class: h.class,
+        look: h.look,
+        level: h.level,
+        hp: h.hp.min(max_hp),
+        max_hp,
+        pet: h.pet,
+        evolution: h.evolution(),
+        skill: 255,
+        friend: seat.bond > 0,
+        partner: seat.partner,
+        bond: seat.bond,
+        ..Default::default()
+    };
+    for item in h.items.iter().filter(|x| x.equipped) {
+        if let Some(slot) = f.gear.get_mut(item.slot as usize) {
+            *slot = Some((item.rarity, item.plus, item.kind));
+        }
+    }
+
+    f
+}
 impl Arena {
+    fn schedule(&mut self, now: u64, area: u8, seats: &[Seat<'_>]) -> bool {
+        let delay = || 180_000 + rand::random::<u64>() % 60_001;
+        if seats.is_empty() {
+            self.next_spawn = 0;
+            self.hp = 0;
+            return false;
+        }
+        if self.next_spawn == 0 {
+            self.next_spawn = now + delay();
+        }
+        if self.area != area {
+            self.hp = 0;
+        }
+        if self.hp == 0 && now >= self.next_spawn {
+            self.spawn(area, seats);
+            self.position = 135 + rand::random::<u16>() % 731;
+            self.approach_at = now;
+            self.next_spawn = now + delay();
+            self.idle = None;
+        }
+        self.hp > 0 && now.saturating_sub(self.approach_at) >= 3000
+    }
+
     fn spawn(&mut self, area: u8, seats: &[Seat<'_>]) {
         let size = seats.len() as u32;
         if self.area != area {
@@ -203,7 +263,6 @@ impl Arena {
         let mut party: Vec<_> = seats
             .iter()
             .map(|seat| {
-                let h = seat.hero;
                 let state = self.states.entry(seat.id).or_default();
                 if state.session != seat.session {
                     *state = State {
@@ -211,27 +270,7 @@ impl Arena {
                         ..Default::default()
                     };
                 }
-                let max_hp = h.max_hp();
-                let mut f = Fighter {
-                    name: seat.name.into(),
-                    class: h.class,
-                    look: h.look,
-                    level: h.level,
-                    hp: h.hp.min(max_hp),
-                    max_hp,
-                    pet: h.pet,
-                    evolution: h.evolution(),
-                    skill: 255,
-                    friend: seat.bond > 0,
-                    partner: seat.partner,
-                    bond: seat.bond,
-                    ..Default::default()
-                };
-                for item in h.items.iter().filter(|x| x.equipped) {
-                    if let Some(slot) = f.gear.get_mut(item.slot as usize) {
-                        *slot = Some((item.rarity, item.plus, item.kind));
-                    }
-                }
+                let mut f = fighter(seat);
                 if f.hp == 0 {
                     state.down += 1;
                     if state.down >= 4 {
@@ -414,11 +453,18 @@ impl Arena {
 }
 
 pub(super) fn tick(room: &mut Room) -> Result<()> {
+    tick_at(room, crew_ms())
+}
+pub(super) fn tick_at(room: &mut Room, now: u64) -> Result<()> {
     let mut groups = HashMap::new();
     for (&id, l) in &room.members {
-        if l.user.voice && l.hero.as_ref().is_some_and(|h| h.enabled) {
+        if visible(l) {
             groups
-                .entry((l.media_space(), l.lobby()))
+                .entry(if l.user.voice {
+                    (l.media_space(), l.lobby())
+                } else {
+                    (0, l.user.session as i64)
+                })
                 .or_insert_with(Vec::new)
                 .push(id);
         }
@@ -430,6 +476,23 @@ pub(super) fn tick(room: &mut Room) -> Result<()> {
         if std::mem::take(&mut arena.pause) {
             continue;
         }
+        let audience = seats.clone();
+        seats.retain(|id| hunting(&room.members[id]));
+        let spectators = audience
+            .iter()
+            .filter(|id| !seats.contains(id))
+            .map(|id| {
+                let l = &room.members[id];
+                fighter(&Seat {
+                    id: *id,
+                    session: l.user.session,
+                    name: &l.user.name,
+                    hero: l.hero.as_ref().unwrap(),
+                    partner: None,
+                    bond: 0,
+                })
+            })
+            .collect::<Vec<_>>();
         let roster: Vec<_> = seats
             .iter()
             .map(|&id| {
@@ -450,9 +513,57 @@ pub(super) fn tick(room: &mut Room) -> Result<()> {
                 }
             })
             .collect();
-        let area = roster.iter().map(|seat| seat.hero.area).min().unwrap();
+        let area = roster
+            .iter()
+            .map(|seat| seat.hero.area)
+            .min()
+            .unwrap_or_default();
+
+        if !arena.schedule(now, area, &roster) {
+            let party = roster.iter().map(fighter).collect::<Vec<_>>();
+            if arena.hp == 0
+                && arena.idle.as_ref().is_some_and(|b| {
+                    b.area == area
+                        && b.party == party
+                        && b.spectators == spectators
+                        && now + 150 < b.at + 10000
+                })
+            {
+                continue;
+            }
+            let mut b = Battle {
+                at: now + 150,
+                area,
+                party,
+                spectators,
+                solo: key.0 == 0,
+                ..Default::default()
+            };
+            if arena.hp > 0 {
+                b.max_hp = arena.max_hp;
+                b.hp = arena.hp;
+                b.position = arena.position;
+                b.approach_at = arena.approach_at + 150;
+                b.monster = arena.monster;
+                b.boss = arena.wave == 6;
+                b.world_boss = arena.world_boss;
+            } else {
+                arena.idle = Some(b.clone());
+            }
+            let packet = json(&Reply::Battle(b));
+            for id in audience {
+                let _ = room.members[&id].control.try_send(packet.clone());
+            }
+            continue;
+        }
         let mut b = arena.round(&roster, area);
+        b.at = now + 150;
+        b.solo = key.0 == 0;
+        b.spectators = spectators;
+        b.position = arena.position;
+        b.entrance = false;
         for (&id, f) in seats.iter().zip(&b.party) {
+            room.members[&id].game_dirty.set(true);
             let h = room.members.get_mut(&id).unwrap().hero.as_mut().unwrap();
             if f.hp == 0 && h.hp > 0 {
                 h.deaths = h.deaths.saturating_add(1);
@@ -474,11 +585,11 @@ pub(super) fn tick(room: &mut Room) -> Result<()> {
                 }
             }
         }
-        if b.hp == 0 {
+        if b.hp == 0 && key.0 != 0 {
             economy::guild_xp(room, key.0, b.boss, seats.len() as u32)?;
         }
         let packet = json(&Reply::Battle(b));
-        for id in seats {
+        for id in audience {
             let _ = room.members[&id].control.try_send(packet.clone());
         }
     }
@@ -500,6 +611,25 @@ mod tests {
         }
     }
 
+    #[test]
+    fn hunt_waits_and_approaches_before_damage() {
+        let h = Hero::new(0);
+        let roster = [seat(0, &h)];
+        let mut a = Arena::default();
+        assert!(!a.schedule(1000, 0, &roster));
+        for _ in 0..30 {
+            let t = a.next_spawn;
+            assert!(!a.schedule(t - 1, 0, &roster));
+            assert_eq!(a.hp, 0);
+            assert!(!a.schedule(t, 0, &roster));
+            assert!(a.hp > 0);
+            assert!((135..=865).contains(&a.position));
+            assert!((180000..=240000).contains(&(a.next_spawn - t)));
+            assert!(!a.schedule(t + 2999, 0, &roster));
+            assert!(a.schedule(t + 3000, 0, &roster));
+            a.hp = 0;
+        }
+    }
     #[test]
     fn bestiary_rotates_every_species_in_its_own_region() {
         let h = Hero::new(0);

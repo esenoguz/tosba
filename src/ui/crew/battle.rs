@@ -19,6 +19,11 @@ pub(super) struct Layer {
     world: bool,
     look: u8,
     active: bool,
+    pub(super) costume: bool,
+    pub(super) walking: bool,
+    talking: bool,
+    action: (u8, u8, u8),
+    pose: usize,
     tick: u8,
     class: u8,
     skill: u8,
@@ -73,7 +78,48 @@ impl Crew {
     }
 }
 
+fn anchor(b: &Battle, area: RECT) -> i32 {
+    let fraction = if b.position == 0 {
+        500
+    } else {
+        b.position.clamp(135, 865)
+    };
+    area.left + (area.right - area.left) * i32::from(fraction) / 1000
+}
+fn roam(seed: u32, time: u64, area: RECT) -> (i32, bool, bool) {
+    let time = time + u64::from(seed % 12000);
+    let waypoint = |n: u64| {
+        let mut z = seed.wrapping_add((n as u32).wrapping_mul(0x9e3779b9));
+        z = (z ^ (z >> 16)).wrapping_mul(0x7feb352d);
+        let k = (z ^ (z >> 15)) % 1001;
+        area.left + 48 + (area.right - area.left - 96).max(0) * k as i32 / 1000
+    };
+    let from = waypoint(time / 16000);
+    let to = waypoint(time / 16000 + 1);
+    let phase = (time % 16000) as i32;
+    (
+        from + (to - from) * phase.min(13000) / 13000,
+        to < from,
+        phase < 13000 && (from - to).abs() > 40,
+    )
+}
 impl Arena {
+    pub(super) fn context(&mut self, voice: bool, enabled: bool) -> bool {
+        if self.current.as_ref().is_some_and(|b| b.solo == voice) {
+            self.current = None;
+        }
+        if let Some(b) = self.current.as_mut() {
+            if !enabled {
+                b.max_hp = 0;
+            }
+            return b.solo;
+        }
+        false
+    }
+    pub(super) fn fighting(&self) -> bool {
+        self.current.as_ref().is_some_and(|b| b.max_hp > 0)
+    }
+
     pub(super) fn advance(&mut self, time: u64) {
         if self
             .delivery
@@ -97,7 +143,7 @@ impl Arena {
         if self
             .current
             .as_ref()
-            .is_some_and(|b| time.saturating_sub(b.at) > 2500)
+            .is_some_and(|b| time.saturating_sub(b.at) > if b.max_hp == 0 { 12500 } else { 2500 })
         {
             self.current = None;
         }
@@ -135,17 +181,10 @@ impl Arena {
             .enemy
             .get_or_insert_with(|| Actor::new("", true, &[], now));
         let old = enemy.x;
-        let step = (time.saturating_sub(b.at) / 125).min(8) as i32;
-        let center = (area.left + area.right) / 2;
-        enemy.x = center
-            + if b.entrance {
-                (area.right - center - 38).max(0) * (3 - step).max(0).pow(2) / 9
-            } else {
-                0
-            };
+        enemy.x = anchor(b, area);
         let mut p = enemy.pose(now, false, false, W);
         p.opacity = 255;
-        p.dy = -20;
+        p.dy = 0;
         p.rpg = Layer {
             enemy: true,
             active: true,
@@ -165,6 +204,18 @@ impl Arena {
         surface.present(enemy, p, old, resized, sharing, area.bottom);
     }
     pub(super) fn style(&self, time: u64, a: &mut Actor, p: &mut Paint, area: RECT, free: bool) {
+        p.rpg.preview(a.skin);
+        p.rpg.talking = p.talk;
+        p.rpg.action = (p.act.id, p.act.role, p.act.tick);
+        p.rpg.pose = p.frame;
+        p.rpg.tick = (time / 125 % 8) as u8;
+        if free && p.act.id == 0 && !p.talk {
+            let (x, left, walking) = roam(a.seed, time, area);
+            a.x = x;
+            p.left = left;
+            p.rpg.walking = walking;
+            p.dy = 0;
+        }
         if let Some((at, name, r)) = &self.chest
             && name == &a.name
             && time >= *at
@@ -177,6 +228,7 @@ impl Arena {
         let Some((i, f)) = b
             .party
             .iter()
+            .chain(b.spectators.iter())
             .take(10)
             .enumerate()
             .find(|(_, f)| f.name == a.name)
@@ -184,7 +236,12 @@ impl Arena {
             return;
         };
         let tick = (time.saturating_sub(b.at) / 125) as u8;
-        let active = b.max_hp > 0 && free && !p.talk && p.act.id == 0;
+        if f.level == 0 && i >= b.party.len() {
+            return;
+        }
+        let combat = b.max_hp > 0 && i < b.party.len();
+        let active = combat && b.approach_at == 0;
+        let tick = if active { tick } else { p.rpg.tick };
         p.rpg = Layer {
             active,
             tick,
@@ -212,17 +269,29 @@ impl Arena {
             loot: b.drops.iter().find(|d| d.0 == a.name).map(|d| d.1),
             ..p.rpg
         };
-        if !active {
+        if !combat {
             return;
         }
-        // Project alternating ranks onto the two diagonals of a 2:1 diamond.
-        // Formation slots come exclusively from the server's ordered party.
-        let side = if i % 2 == 0 { -1 } else { 1 };
-        let rank = i as i32 / 2;
-        let reach = ((area.right - area.left) / 2 - 43).max(1);
-        let spacing = (reach / (b.party.len().min(10).div_ceil(2) as i32)).clamp(1, 104);
-        let back = rank % 2 == 0;
-        let lunge = if f.hp == 0 {
+        let center = anchor(b, area);
+        let n = b.party.len().min(10) as i32;
+        let count_left =
+            (n * i32::from(if b.position == 0 { 500 } else { b.position }) + 500) / 1000;
+        let left = i < count_left as usize;
+        let side = if left { -1 } else { 1 };
+        let rank = if left {
+            i as i32
+        } else {
+            i as i32 - count_left
+        };
+        let slots = if left { count_left } else { n - count_left };
+        let reach = (if left {
+            center - area.left
+        } else {
+            area.right - center
+        } - 42)
+            .max(1);
+        let spacing = ((reach - 68) / (slots - 1).max(1)).clamp(1, 72);
+        let lunge = if f.hp == 0 || !active {
             0
         } else {
             match tick {
@@ -233,14 +302,23 @@ impl Arena {
                 _ => 0,
             }
         };
-        let distance = ((rank + 1) * spacing - lunge).clamp(1, reach);
-        a.x = (area.left + area.right) / 2 + side * distance;
+        let distance = (68 + rank * spacing - lunge).clamp(1, reach);
+        let goal = center + side * distance;
+        p.dy = 0;
+        if !active {
+            let from = roam(a.seed, b.approach_at, area).0;
+            let age = time.saturating_sub(b.approach_at).min(3000) as i32;
+            a.x = from + (goal - from) * age / 3000;
+            p.left = goal < from;
+            p.rpg.walking = true;
+            return;
+        }
+        a.x = goal;
+        p.rpg.walking = false;
         p.left = side > 0;
-        p.dy = if back {
-            -44 + lunge / 2
-        } else {
-            -4 - lunge / 2
-        };
+        if p.talk || p.act.id != 0 {
+            return;
+        }
         p.fx = Fx::None;
         p.frame = match (f.hp, tick) {
             (0, _) => 10,
@@ -346,27 +424,85 @@ impl Canvas<'_> {
 }
 
 impl Layer {
+    pub(super) fn preview(&mut self, skin: usize) {
+        self.class = (skin % 4) as u8;
+        self.look = (skin / 4) as u8;
+        self.costume = true;
+        self.gear = [None; 15];
+        for slot in [1, 5, 8] {
+            self.gear[slot] = Some((0, 1, 0));
+        }
+        if self.class == 1 {
+            self.gear[6] = self.gear[5];
+        }
+    }
+    pub(super) fn depart(&mut self, act: stage::Act) {
+        self.active = false;
+        self.walking = true;
+        self.talking = false;
+        self.action = (act.id, act.role, act.tick);
+    }
     pub(super) fn in_formation(&self) -> bool {
         self.active
     }
     pub(super) fn dress(&self, bits: &mut [u32], left: bool, base: i32) -> bool {
-        if !self.active {
+        if !self.costume && !self.active {
             return false;
         }
-        if self.health == 0 {
+        if self.active && self.health == 0 {
             return true;
         }
         let mut pixels = [0; equipment::WIDTH * equipment::HEIGHT];
         equipment::compose(&mut pixels, self.class, self.look, &self.gear, self.tick);
+        // Anchor the grounded foot, including boots and alternating strides.
+        let raised = |i: usize| {
+            self.walking && (35..60).contains(&i) && ((self.tick / 2 % 2 == 0) == (i < 48))
+        };
+        let foot = (45..55)
+            .rev()
+            .find(|&y| (35..60).any(|i| !raised(i) && pixels[y * equipment::WIDTH + i] != 0))
+            .unwrap_or(53) as i32;
         for (y, row) in pixels.chunks_exact(equipment::WIDTH).enumerate() {
-            let top = base + y as i32;
+            let (id, role, t) = self.action;
+            let tiny = id == 16 && role == 0;
+            let sitting = !self.active && !self.walking && matches!(self.pose, 4 | 10 | 11 | 13);
+            let top = base
+                + if tiny {
+                    63 - foot * 5 / 8 + y as i32 * 5 / 8
+                } else if sitting {
+                    63 - foot * 4 / 5 + y as i32 * 4 / 5
+                } else {
+                    63 - foot + y as i32
+                };
             if !(0..H).contains(&top) {
                 continue;
             }
             let start = (top * W + W / 2) as usize - equipment::WIDTH / 2;
             for (i, &pixel) in row.iter().enumerate() {
                 if pixel != 0 {
-                    bits[start + if left { row.len() - 1 - i } else { i }] = pixel
+                    let idx = y * row.len() + i;
+                    if (id == 94 && (idx * 71 + y * 5) % 10 < t as usize)
+                        || (id == 95 && role == 0 && (idx * 71 + y * 5) % 12 > t as usize)
+                    {
+                        continue;
+                    }
+                    let x = if tiny { 18 + i * 5 / 8 } else { i };
+                    let lift = if top >= 2 && y >= 46 && raised(i) {
+                        2
+                    } else {
+                        0
+                    };
+                    let color = if self.talking
+                        && self.tick % 3 != 0
+                        && (48..51).contains(&i)
+                        && (25..27).contains(&y)
+                    {
+                        0xff87263d
+                    } else {
+                        pixel
+                    };
+                    bits[start - lift * W as usize + if left { row.len() - 1 - x } else { x }] =
+                        color;
                 }
             }
         }
@@ -397,34 +533,9 @@ impl Layer {
             } else {
                 64
             };
-            let y = 64 - size - (4 - t % 8).abs() / 2;
             let img = art(tile, 0);
-            // Tiny environmental accents on the outside corners of the isometric tile.
-            for side in [-1, 1] {
-                let x = side * (size / 2 + 3);
-                match self.class {
-                    0 | 1 => {
-                        c.rect(x, 54, 2, 8, 0x449947);
-                        c.gem(x, 53, 3, color);
-                    }
-                    2 | 4 | 7 => {
-                        c.gem(x, 56, 5, color);
-                        c.gem(x + 4, 59, 3, WHITE);
-                    }
-                    3 => {
-                        c.rect(x - 2, 53, 5, 10, 0x827a91);
-                        c.rect(x - 4, 55, 9, 2, 0xdac5de);
-                    }
-                    5 | 6 => {
-                        c.rect(x - 4, 58, 8, 4, 0x852622);
-                        c.star(x, 56 - (t % 3), 4, GOLD);
-                    }
-                    _ => {
-                        c.star(x, 52 + t % 4, 4, color);
-                        c.star(x - 4, 60, 2, WHITE);
-                    }
-                }
-            }
+            let (limits, foot) = equipment::ground(tile - 74 + 16, 64, img);
+            let y = 64 - (*foot as i32 * size + 63) / 64;
             let x0 = W / 2 - size / 2
                 + if hit {
                     4
@@ -441,7 +552,7 @@ impl Layer {
                 for x in 0..size {
                     let i = (((row * 64 / size) * 64 + x * 64 / size) * 4) as usize;
                     let [b, g, r, a]: [u8; 4] = img[i..i + 4].try_into().unwrap();
-                    if a == 0 {
+                    if a == 0 || row * 64 / size >= i32::from(limits[(x * 64 / size) as usize]) {
                         continue;
                     }
                     let mut rgb = u32::from_le_bytes([b, g, r, 255]);
@@ -488,7 +599,7 @@ impl Layer {
             self.monster(&mut c);
             return true;
         }
-        if self.active {
+        if self.active || self.costume {
             return false;
         }
         let t = self.tick as i32;
@@ -537,7 +648,7 @@ impl Layer {
         let t = self.tick as i32;
         if let Some((id, evo)) = self.pet {
             self.draw_pet(&mut c, id, evo);
-            if !self.active && !matches!(frame, 4 | 7 | 10 | 11 | 13) {
+            if !self.costume && !self.active && !matches!(frame, 4 | 7 | 10 | 11 | 13) {
                 for (index, (x, y, w, h)) in [
                     (0, 9, 20, 3),
                     (0, 38, 16, 7),
@@ -574,7 +685,9 @@ impl Layer {
                     self.enchant(&mut c);
                     self.procs(&mut c);
                 }
-            } else if let Some((r, plus, kind)) = self.gear[5] {
+            } else if !self.costume
+                && let Some((r, plus, kind)) = self.gear[5]
+            {
                 let x = 20
                     + if self.active && (2..5).contains(&t) {
                         6
@@ -600,7 +713,7 @@ impl Layer {
             }
         }
         if self.active {
-            c.bar(-16, 59, 32, self.health, self.max, MINT);
+            c.bar(-16, -1, 32, self.health, self.max, MINT);
             if self.health == 0 {
                 c.sprite(
                     &[
@@ -888,6 +1001,77 @@ mod tests {
         }
     }
     #[test]
+    fn approach_and_social_share_costume() {
+        let mut b = sample(1000);
+        b.position = 740;
+        b.approach_at = 1000;
+        let mut a = Actor::new(&b.party[0].name, false, &[], Instant::now());
+        let area = RECT {
+            right: 1000,
+            ..Default::default()
+        };
+        let mut p = a.pose(Instant::now(), false, true, 120);
+        let arena = Arena {
+            current: Some(b),
+            ..Default::default()
+        };
+        arena.style(1000, &mut a, &mut p, area, true);
+        assert_eq!(a.x, roam(a.seed, 1000, area).0);
+        assert!(p.rpg.walking);
+        arena.style(4000, &mut a, &mut p, area, true);
+        assert_eq!(a.x, 740 - 68);
+        for id in 1..=100 {
+            p.act.id = id;
+            arena.style(4000, &mut a, &mut p, area, false);
+            assert_eq!(p.rpg.action.0, id);
+            assert!(p.rpg.costume);
+        }
+    }
+    #[test]
+    fn every_costume_touches_the_taskbar() {
+        let mut bits = vec![0; (W * H) as usize];
+        for class in 0..4 {
+            for look in 0..4 {
+                for tick in 0..8 {
+                    let mut l = Layer {
+                        costume: true,
+                        class,
+                        look,
+                        walking: tick != 0,
+                        tick,
+                        ..Default::default()
+                    };
+                    for boots in [None, Some((0, 1, 0)), Some((6, 10, 0))] {
+                        l.gear[4] = boots;
+                        bits.fill(0);
+                        l.dress(&mut bits, false, H - SPRITE);
+                        let bottom = ((H - 1) * W + W / 2) as usize;
+                        assert!(bits[bottom - 13..bottom + 12].iter().any(|c| *c != 0));
+                    }
+                }
+            }
+        }
+    }
+    #[test]
+    fn desktop_silhouettes() {
+        let mut sheet = Vec::new();
+        for id in 0..60 {
+            let img = art(74 + id, 0);
+            let (limits, foot) = equipment::ground(16 + id, 64, img);
+            assert!((30..=55).contains(foot));
+            for (i, px) in img.chunks_exact(4).enumerate() {
+                sheet.extend_from_slice(if i / 64 < limits[i % 64] as usize {
+                    px
+                } else {
+                    &[0; 4]
+                });
+            }
+        }
+        if std::env::var_os("TOSBA_BATTLE_DEMO").is_some() {
+            std::fs::write("target/feet.bgra", sheet).unwrap();
+        }
+    }
+    #[test]
     fn render_battle_offscreen() {
         let mut arena = Arena {
             next: Some(sample(1000)),
@@ -920,11 +1104,12 @@ mod tests {
                         ..Default::default()
                     };
                     a.x = 300;
-                    p.dy = -20;
+                    p.dy = 0;
                 } else {
                     arena.style(1375, &mut a, &mut p, area, true);
                     assert_eq!(p.rpg.tick, 3);
-                    assert_eq!(p.left, i % 2 == 1);
+                    assert_eq!(p.left, a.x > 300);
+                    assert_eq!(p.dy, 0);
                 }
                 surface.paint(&a, p);
                 let pixels = std::slice::from_raw_parts(surface.bits, (W * H) as usize);

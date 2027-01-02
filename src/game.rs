@@ -68,6 +68,7 @@ pub struct Profile {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Cmd {
+    Desktop(bool),
     Sync,
     Class(u8),
     Look(u8),
@@ -90,7 +91,7 @@ pub enum Cmd {
     Confirm(u64),
     Cancel,
 }
-#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+#[derive(Clone, Debug, Serialize, Deserialize, Default, PartialEq)]
 pub struct Fighter {
     #[serde(default)]
     pub look: u8,
@@ -116,6 +117,15 @@ pub struct Fighter {
 }
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
 pub struct Battle {
+    #[serde(default)]
+    pub spectators: Vec<Fighter>,
+    #[serde(default)]
+    pub solo: bool,
+    /// Horizontal location on the work area in thousandths.
+    #[serde(default)]
+    pub position: u16,
+    #[serde(default)]
+    pub approach_at: u64,
     pub at: u64,
     pub area: u8,
     pub monster: u8,

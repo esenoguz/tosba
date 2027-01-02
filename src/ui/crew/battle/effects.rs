@@ -34,7 +34,7 @@ impl Arena {
             let target = (anchor + if sender { -44 } else { 44 }).clamp(mid - radius, mid + radius);
             a.x = approach(a.x, target, age);
             p.left = !sender;
-            p.dy = -6;
+            p.dy = 0;
             l.transfer = Some((age, sender));
             return;
         }
@@ -57,11 +57,7 @@ impl Arena {
             let side = if index % 2 == 0 { -1 } else { 1 };
             a.x = approach(a.x, mid + side * step * (index as i32 / 2 + 1), age);
             p.left = side > 0;
-            p.dy = if owner {
-                -2
-            } else {
-                -12 - (index as i32 % 3) * 8
-            };
+            p.dy = 0;
             if !owner {
                 l.gathering = Some((age, *r, (a.seed % 3) as u8));
             }
@@ -73,7 +69,8 @@ impl Arena {
         if l.victory && (4..=12).contains(&l.tick) {
             // Run up to the drop, then settle back into formation.
             let progress = 4 - (8 - i32::from(l.tick)).abs();
-            a.x += (mid - a.x).clamp(-24, 24) * progress / 4;
+            let target = self.current.as_ref().map_or(mid, |b| anchor(b, area));
+            a.x += (target - a.x).clamp(-24, 24) * progress / 4;
             p.dy -= i32::from(l.tick % 2) * 3;
         }
         // Neighbouring pets on each flank toss the same ball back and forth.

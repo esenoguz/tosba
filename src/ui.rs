@@ -2045,6 +2045,7 @@ unsafe fn dispatch(ui: &Ui, message: &MSG) -> bool {
         return true;
     }
     if ui.adventure.borrow().open && message.message == WM_KEYDOWN {
+        if ui.adventure_binding(message.wParam as u32){return true;}
         if message.wParam as u16 == VK_ESCAPE {
             ui.close_adventure();
         }

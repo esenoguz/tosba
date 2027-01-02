@@ -11,7 +11,7 @@ const TINT: [u32; 7] = [
     rgb(0xff847d),
     rgb(0x67ede6),
 ];
-const TABS: [&str; 12] = [
+const TABS: [&str; 13] = [
     "Kahraman",
     "Yetenekler",
     "Bölgeler",
@@ -24,6 +24,7 @@ const TABS: [&str; 12] = [
     "Sıralama",
     "Başarımlar",
     "Yaratıklar",
+    "Masaüstü",
 ];
 const ROLES: [&str; 4] = [
     "Ön safta hasarı üstlenir ve takımı korur.",
@@ -33,6 +34,7 @@ const ROLES: [&str; 4] = [
 ];
 #[derive(Clone)]
 enum Hit {
+    Desktop(usize),
     Close,
     Tab(usize),
     Page(usize),
@@ -46,6 +48,8 @@ pub(super) struct View {
     pub(super) open: bool,
     data: Option<Profile>,
     tab: usize,
+    binding: bool,
+    warning: String,
     page: usize,
     item: u64,
     ask: Option<Cmd>,
@@ -67,6 +71,8 @@ impl View {
         self.data = Some(p);
     }
     fn reset(&mut self, tab: usize) {
+        self.binding = false;
+        self.warning.clear();
         self.tab = tab;
         self.item = 0;
         self.page = 0;
@@ -81,6 +87,27 @@ impl View {
     }
 }
 impl Ui {
+    pub(super) unsafe fn adventure_binding(&self, key: u32) -> bool {
+        let mut v = self.adventure.borrow_mut();
+        if !v.binding {
+            return false;
+        }
+        v.binding = false;
+        if key != VK_ESCAPE as u32 {
+            let mut cfg = (*settings::get()).clone();
+            cfg.crew_key = key;
+            if !(1..=254).contains(&key)
+                || matches!(key,16..=18|91|92|160..=165)
+                || preferences::conflict(&mut cfg)
+            {
+                v.warning = "Bu tuş kullanılamıyor. Başka bir tuş seç.".into();
+            } else if let Err(e) = settings::save(cfg, &self.session_password.borrow()) {
+                v.warning = e.to_string();
+            }
+        }
+        InvalidateRect(self.hwnd, null(), 0);
+        true
+    }
     pub(super) unsafe fn open_adventure(&self) {
         {
             let mut v = self.adventure.borrow_mut();
@@ -142,7 +169,32 @@ impl Ui {
             v.hits.clear();
             v.hot = None;
             v.ask = None;
+            v.binding = false;
+            v.warning.clear();
             match hit {
+                Hit::Desktop(index) => {
+                    let mut cfg = (*settings::get()).clone();
+                    match index {
+                        0 => cfg.crew = !cfg.crew,
+                        1 => cfg.rpg = !cfg.rpg,
+                        2 => cfg.crew_names = !cfg.crew_names,
+                        3 => cfg.crew_chat = !cfg.crew_chat,
+                        4 => cfg.crew_fullscreen = !cfg.crew_fullscreen,
+                        5 => v.binding = true,
+                        _ => self.crew.borrow_mut().locate(),
+                    }
+                    if index < 5 {
+                        let enabled = cfg.rpg;
+                        if let Err(e) = settings::save(cfg, &self.session_password.borrow()) {
+                            v.warning = e.to_string();
+                        } else if index == 1 {
+                            let _ = self
+                                .bridge
+                                .actions
+                                .send(Action::Game(Cmd::Desktop(enabled)));
+                        }
+                    }
+                }
                 Hit::Close => {
                     drop(v);
                     self.close_adventure();
@@ -296,7 +348,7 @@ impl View {
         let me = s.me.as_deref().unwrap_or("");
         let admin = matches!(s.role, Role::Owner | Role::Admin);
         for (i, t) in TABS.iter().enumerate() {
-            let r = rect(x - 176, 62 + i as i32 * 33, 148, 31);
+            let r = rect(x - 176, 56 + i as i32 * 31, 148, 30);
             if i == self.tab || p.hot == Some(p.hits.len()) {
                 panel(dc, r, if i == self.tab { rgb(0x414558) } else { FIELD }, 7);
             }
@@ -326,20 +378,30 @@ impl View {
             );
             p.button(
                 rect(x + w - 203, 14, 130, 34),
-                if a.enabled {
+                if !settings::get().rpg {
+                    "Avı etkinleştir"
+                } else if a.enabled {
                     "Avı durdur"
                 } else {
                     "Avı başlat"
                 },
-                Hit::Send(Cmd::Enable(!a.enabled)),
+                if !settings::get().rpg {
+                    Hit::Desktop(1)
+                } else {
+                    Hit::Send(Cmd::Enable(!a.enabled))
+                },
                 !a.enabled,
             );
         }
         panel(dc, rect(x, 60, w, 1), LINE, 0);
-        let tip = if !data.log.is_empty() {
+        let tip = if !self.warning.is_empty() {
+            self.warning.as_str()
+        } else if !data.log.is_empty() {
             &data.log
+        } else if !settings::get().rpg {
+            "Bu cihazda otomatik av kapalı."
         } else if a.enabled {
-            "Ses kanalında otomatik avlanırsın. Grup, seçilen en düşük bölgede savaşır."
+            "Tek başına veya ses kanalında ekibinle avlanırsın. Canavarlar 3–4 dakikada bir gelir."
         } else {
             if a.level > 0 {
                 "Av kapalı. Devam etmek için Avı başlat düğmesine bas."
@@ -348,7 +410,7 @@ impl View {
             }
         };
         p.label(f.small, GOLD, tip, rect(x, height - 43, w, 38));
-        if a.level == 0 && self.tab != 0 && self.tab != 11 {
+        if a.level == 0 && self.tab != 0 && self.tab != 11 && self.tab != 12 {
             p.hint("Önce Kahraman sekmesinden bir sınıf seç.");
             return;
         }
@@ -379,12 +441,7 @@ impl View {
                     );
                 }
                 panel(dc, rect(x, 110, w, 98), DEEP, 10);
-                crew::hero_portrait(dc,a,a.class,None,
-                    x + 8,
-                    117,
-                    82,
-                    0x1e1f22,
-                );
+                crew::hero_portrait(dc, a, a.class, None, x + 8, 117, 82, 0x1e1f22);
                 if a.level > 0 {
                     p.label(
                         f.strong,
@@ -465,7 +522,11 @@ impl View {
                         rect(l + 84, t + 45, cw - 94, ch - 47),
                         WRAP,
                     );
-                    crew::hero_portrait(dc,a,i as u8,None,
+                    crew::hero_portrait(
+                        dc,
+                        a,
+                        i as u8,
+                        None,
                         l + 7,
                         t + (ch - 70) / 2,
                         70,
@@ -597,7 +658,19 @@ impl View {
                         ),
                         rect(x + 49, r.top + 23, w / 2 - 64, 19),
                     );
-                    crew::item_icon(dc,a.class,obj,x+9,r.top+6,32,if selected || p.hot==Some(p.hits.len()){0x43485c}else{0x2b2d31});
+                    crew::item_icon(
+                        dc,
+                        a.class,
+                        obj,
+                        x + 9,
+                        r.top + 6,
+                        32,
+                        if selected || p.hot == Some(p.hits.len()) {
+                            0x43485c
+                        } else {
+                            0x2b2d31
+                        },
+                    );
                     p.hits.push((r, Hit::Pick(obj.id)));
                 }
                 let ww = w / 2 - 28;
@@ -620,23 +693,52 @@ impl View {
                     ),
                     rect(l, 155, ww, 23),
                 );
+                p.label(f.small, GOLD, &comparison(a, it), rect(l, 180, ww, 23));
+                let id = it.id;
                 p.label(
                     f.small,
-                    GOLD,
-                    &comparison(a, it),
-                    rect(l, 180, ww, 23),
+                    MUTED,
+                    &format!("İlk sahibi · {}", it.owner),
+                    rect(l, 391, ww, 22),
                 );
-                let id = it.id;
-                p.label(f.small, MUTED, &format!("İlk sahibi · {}", it.owner), rect(l, 391, ww, 22));
-                p.label(f.small, MUTED, &format!("Bulunuş · {}", found_date(it.found)), rect(l, 414, ww, 22));
+                p.label(
+                    f.small,
+                    MUTED,
+                    &format!("Bulunuş · {}", found_date(it.found)),
+                    rect(l, 414, ww, 22),
+                );
                 if it.rarity == 6 {
-                    p.label(f.small, TINT[6], EFFECTS[it.kind as usize % 8], rect(l, 365, ww, 24));
+                    p.label(
+                        f.small,
+                        TINT[6],
+                        EFFECTS[it.kind as usize % 8],
+                        rect(l, 365, ww, 24),
+                    );
                 }
                 // Only selected items have actionable buttons. Preview follows pointer.
                 if it.id != self.item {
-                    p.label(f.strong, MINT, "İşlem yapmak için eşyaya tıkla.", rect(l, 222, ww, 35));
-                    p.label(f.small, TEXT, &format!("Satış değeri · {} altın", it.price()), rect(l, 254, ww, 25));
-                    crew::hero_portrait(dc,a,a.class,Some(it),l+(ww-86)/2,278,86,0x2b2d31);
+                    p.label(
+                        f.strong,
+                        MINT,
+                        "İşlem yapmak için eşyaya tıkla.",
+                        rect(l, 222, ww, 35),
+                    );
+                    p.label(
+                        f.small,
+                        TEXT,
+                        &format!("Satış değeri · {} altın", it.price()),
+                        rect(l, 254, ww, 25),
+                    );
+                    crew::hero_portrait(
+                        dc,
+                        a,
+                        a.class,
+                        Some(it),
+                        l + (ww - 86) / 2,
+                        278,
+                        86,
+                        0x2b2d31,
+                    );
                     return;
                 }
                 if vault {
@@ -749,7 +851,13 @@ impl View {
                     0,
                     5,
                     &format!("{}    ·    Seviye {}", name, g.level),
-                    &format!("{} / {} XP    ·    {} zafer    ·    {} / 40 eşya", g.xp, 100*g.level.max(1),g.wins, g.vault.len()),
+                    &format!(
+                        "{} / {} XP    ·    {} zafer    ·    {} / 40 eşya",
+                        g.xp,
+                        100 * g.level.max(1),
+                        g.wins,
+                        g.vault.len()
+                    ),
                     GOLD,
                     Some((Hit::Tab(7), "Kasa")),
                     false,
@@ -800,7 +908,15 @@ impl View {
                         "Teklif değişirse iki tarafın da yeniden onaylaması gerekir."
                     });
                     p.h = height.min(514);
-                    p.row(0, 6, &t.from, &trade_description(a, &t.offer), TINT[t.offer.rarity.min(6) as usize], None, false);
+                    p.row(
+                        0,
+                        6,
+                        &t.from,
+                        &trade_description(a, &t.offer),
+                        TINT[t.offer.rarity.min(6) as usize],
+                        None,
+                        false,
+                    );
                     p.row(
                         1,
                         6,
@@ -809,7 +925,9 @@ impl View {
                             .as_ref()
                             .map(|it| trade_description(a, it))
                             .unwrap_or_else(|| "Karşılıksız hediye".into()),
-                        t.want.as_ref().map_or(MINT, |it| TINT[it.rarity.min(6) as usize]),
+                        t.want
+                            .as_ref()
+                            .map_or(MINT, |it| TINT[it.rarity.min(6) as usize]),
                         None,
                         false,
                     );
@@ -820,7 +938,11 @@ impl View {
                         } else {
                             "Takası onayla"
                         },
-                        if t.confirmed { Hit::Back } else { Hit::Ask(Cmd::Confirm(t.revision)) },
+                        if t.confirmed {
+                            Hit::Back
+                        } else {
+                            Hit::Ask(Cmd::Confirm(t.revision))
+                        },
                         !t.confirmed,
                     );
                     p.button(
@@ -831,8 +953,12 @@ impl View {
                     );
                     if t.to == me && !t.confirmed {
                         if t.want.is_some() {
-                            p.button(rect(x+288,238,158,32), "Karşılığı kaldır",
-                                Hit::Send(Cmd::Counter(t.revision, None)),false);
+                            p.button(
+                                rect(x + 288, 238, 158, 32),
+                                "Karşılığı kaldır",
+                                Hit::Send(Cmd::Counter(t.revision, None)),
+                                false,
+                            );
                         }
                         let items: Vec<_> = a
                             .items
@@ -901,7 +1027,12 @@ impl View {
                             i,
                             7,
                             &item_title(it),
-                            &format!("{}   ·   Güç {}   ·   {}", RARITIES[it.rarity.min(6) as usize], it.power(), comparison(a, it)),
+                            &format!(
+                                "{}   ·   Güç {}   ·   {}",
+                                RARITIES[it.rarity.min(6) as usize],
+                                it.power(),
+                                comparison(a, it)
+                            ),
                             TINT[it.rarity.min(6) as usize],
                             Some((Hit::Pick(it.id), "Seç")),
                             false,
@@ -932,6 +1063,60 @@ impl View {
                     );
                 }
             }
+            12 => {
+                let cfg = settings::get();
+                for (i, (name, on)) in [
+                    ("Sosyal animasyonlar", cfg.crew),
+                    ("Otomatik avı bu cihazda etkinleştir", cfg.rpg),
+                    ("Diğer oyuncuların adlarını göster", cfg.crew_names),
+                    ("Sohbet mesajlarını 3 saniye balonda göster", cfg.crew_chat),
+                    ("Tam ekran oyunlarda otomatik göster", !cfg.crew_fullscreen),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let y = 74 + i as i32 * 49;
+                    panel(dc, rect(x, y, w, 44), PANEL, 8);
+                    p.label(f.strong, TEXT, name, rect(x + 14, y, w - 126, 44));
+                    p.button(
+                        rect(x + w - 100, y + 6, 90, 32),
+                        if on { "Açık" } else { "Kapalı" },
+                        Hit::Desktop(i),
+                        on,
+                    );
+                }
+                let key = preferences::key_name(cfg.crew_key);
+                p.label(
+                    f.strong,
+                    TEXT,
+                    "Göster / gizle kısayolu",
+                    rect(x + 14, 322, w - 200, 42),
+                );
+                p.button(
+                    rect(x + w - 170, 326, 160, 34),
+                    if self.binding {
+                        "Bir tuşa bas…"
+                    } else {
+                        &key
+                    },
+                    Hit::Desktop(5),
+                    self.binding,
+                );
+                if cfg.crew || cfg.rpg {
+                    p.button(
+                        rect(x, 380, 187, 36),
+                        "Karakterimi göster",
+                        Hit::Desktop(6),
+                        true,
+                    );
+                }
+                p.label(
+                    f.small,
+                    MUTED,
+                    "İki seçeneği de kapatırsan karakterler masaüstünde görünmez.",
+                    rect(x, 424, w, 30),
+                );
+            }
             11 => {
                 p.hint(&format!(
                     "{} yaratık   ·   {} bölge",
@@ -952,7 +1137,8 @@ impl View {
                     panel(dc, rect(left, top, cw, ch), PANEL, 8);
                     crew::portrait(
                         dc,
-                        crew::mob_tile(id as u8), 0,
+                        crew::mob_tile(id as u8),
+                        0,
                         left + 8,
                         top + (ch - 64) / 2,
                         64,
@@ -968,7 +1154,8 @@ impl View {
                         f.small,
                         MUTED,
                         &format!(
-                            "#{:03} · {}{}", m.4,
+                            "#{:03} · {}{}",
+                            m.4,
                             if m.3 { "Boss · " } else { "" },
                             AREAS[m.2 as usize]
                         ),
@@ -1016,7 +1203,14 @@ impl View {
                 }
                 Cmd::War => "Lonca savaşı sırasına katılmak istiyor musun?",
                 Cmd::Castle => "Lonca altınıyla kale geliştirilsin mi?",
-                Cmd::Confirm(_) if data.trade.as_ref().is_some_and(|t| t.want.is_none() && t.from == me) => "Eşyayı karşılıksız vermeyi onaylıyor musun?",
+                Cmd::Confirm(_)
+                    if data
+                        .trade
+                        .as_ref()
+                        .is_some_and(|t| t.want.is_none() && t.from == me) =>
+                {
+                    "Eşyayı karşılıksız vermeyi onaylıyor musun?"
+                }
                 Cmd::Confirm(_) => "Bu takası onaylıyor musun?",
                 Cmd::Sell(_) => "Bu eşya kalıcı olarak satılsın mı?",
                 _ => "Bu eşya lonca kasasına aktarılsın mı?",
@@ -1037,16 +1231,28 @@ fn item_title(it: &Item) -> String {
     format!("{} +{}", it.name(), it.plus)
 }
 fn comparison(hero: &Hero, item: &Item) -> String {
-    match hero.items.iter().find(|it| it.slot == item.slot && it.equipped) {
+    match hero
+        .items
+        .iter()
+        .find(|it| it.slot == item.slot && it.equipped)
+    {
         Some(it) if it.id == item.id => "Şu anda takılı".into(),
-        Some(it) => format!("Takılı eşyaya göre {:+} güç", item.power() as i32 - it.power() as i32),
+        Some(it) => format!(
+            "Takılı eşyaya göre {:+} güç",
+            item.power() as i32 - it.power() as i32
+        ),
         None => format!("Boş yuva · +{} güç", item.power()),
     }
 }
 fn trade_description(hero: &Hero, item: &Item) -> String {
-    format!("{} · {} · {} · Güç {} · {}", item_title(item),
-        SLOTS[item.slot.min(14) as usize], RARITIES[item.rarity.min(6) as usize],
-        item.power(), comparison(hero, item))
+    format!(
+        "{} · {} · {} · Güç {} · {}",
+        item_title(item),
+        SLOTS[item.slot.min(14) as usize],
+        RARITIES[item.rarity.min(6) as usize],
+        item.power(),
+        comparison(hero, item)
+    )
 }
 
 fn found_date(epoch: u64) -> String {
@@ -1060,10 +1266,29 @@ fn found_date(epoch: u64) -> String {
         days -= 365 + u64::from(leap(year));
         year += 1;
     }
-    let months = [31,28+u64::from(leap(year)),31,30,31,30,31,31,30,31,30,31];
+    let months = [
+        31,
+        28 + u64::from(leap(year)),
+        31,
+        30,
+        31,
+        30,
+        31,
+        31,
+        30,
+        31,
+        30,
+        31,
+    ];
     for (m, count) in months.into_iter().enumerate() {
         if days < count {
-            return format!("{:02}.{:02}.{year}  {:02}:{:02} UTC", days + 1, m + 1, epoch/3600%24, epoch/60%60);
+            return format!(
+                "{:02}.{:02}.{year}  {:02}:{:02} UTC",
+                days + 1,
+                m + 1,
+                epoch / 3600 % 24,
+                epoch / 60 % 60
+            );
         }
         days -= count;
     }
@@ -1077,12 +1302,23 @@ fn item_origin_and_power_comparison() {
     assert_eq!(found_date(1_709_164_800), "29.02.2024  00:00 UTC");
     assert_eq!(found_date(0), "Bilinmiyor");
     let mut hero = Hero::new(0);
-    hero.items.push(Item {id: 1, slot: 5, equipped: true, plus: 4, ..Default::default()});
-    let mut offer = Item {id: 2, slot: 5, plus: 7, ..Default::default()};
+    hero.items.push(Item {
+        id: 1,
+        slot: 5,
+        equipped: true,
+        plus: 4,
+        ..Default::default()
+    });
+    let mut offer = Item {
+        id: 2,
+        slot: 5,
+        plus: 7,
+        ..Default::default()
+    };
     assert!(comparison(&hero, &offer).contains("+6"));
-    offer.plus=1;
+    offer.plus = 1;
     assert!(comparison(&hero, &offer).contains("-6"));
-    offer.slot=1;
+    offer.slot = 1;
     assert!(comparison(&hero, &offer).contains("Boş yuva"));
 }
 
@@ -1133,9 +1369,30 @@ impl Ui {
         v.update(data);
         let mut valid = true;
         for i in 0..TABS.len() {
-            v.reset(i);panel(dc,rect(0,0,800,514),BG,0);
+            v.reset(i);
+            panel(dc, rect(0, 0, 800, 514), BG, 0);
             v.paint(dc, &self.fonts.borrow(), &state, 800, 514);
-            if i==11{GdiFlush();std::fs::write("target/bestiary.raw",std::slice::from_raw_parts(bits as *const u8,800*514*4))?;} valid &= v
+            if i == 12 {
+                for n in 0..6 {
+                    valid &= v
+                        .hits
+                        .iter()
+                        .any(|(_, h)| matches!(h,Hit::Desktop(id) if *id==n));
+                }
+                GdiFlush();
+                std::fs::write(
+                    "target/rpg-settings.raw",
+                    std::slice::from_raw_parts(bits as *const u8, 800 * 514 * 4),
+                )?;
+            }
+            if i == 11 {
+                GdiFlush();
+                std::fs::write(
+                    "target/bestiary.raw",
+                    std::slice::from_raw_parts(bits as *const u8, 800 * 514 * 4),
+                )?;
+            }
+            valid &= v
                 .hits
                 .iter()
                 .all(|(r, _)| r.left >= 0 && r.right <= 800 && r.top >= 0 && r.bottom <= 514);

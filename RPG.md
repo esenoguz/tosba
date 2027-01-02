@@ -1,8 +1,10 @@
 # Tosba RPG
 
-Sol çubuktaki **RPG** düğmesine bas, bir sınıf seç ve ses kanalına gir. Karakterin otomatik savaşır. Masaüstü Ekibi açıksa görev çubuğunun üzerinde savaşı izleyebilirsin. Konuşma, karşılama ve fısıldaşma animasyonları geçici olarak savaş pozunun önüne geçebilir. Savaş sunucuda devam eder.
+Sol çubuktaki **RPG** düğmesine bas ve bir sınıf seç. Oturumun açıkken kahramanın görev çubuğunda dolaşır. Ses kanalına girersen arkadaşlarınla, çıkarsan tek başına avlanırsın. Özel mesajlara veya başka bir sunucunun sohbetine bakmak grup avını kesmez. Tek kişilik av loncaya deneyim kazandırmaz.
 
-**Avı durdur** düğmesi karakterini savaştan çıkarır. Sprite görünürlüğü ayrı bir ayardır. Ses kanalından çıkarsan av durur. Özel mesajlara veya başka bir sunucunun sohbetine bakarken ses kanalında kalırsan av sürer.
+**RPG → Masaüstü** bölümünden sosyal animasyonları ve bu cihazdaki otomatik avı bağımsız açıp kapatabilirsin. İkisi de başlangıçta açık. İkisini de kapatırsan karakterler görünmez. Aynı bölümde adları, üç saniyelik sohbet balonlarını, tam ekran görünürlüğünü ve gösterme kısayolunu ayarlayabilirsin. Varsayılan kısayol **F8**. Bu kısayol yalnızca görünürlüğü değiştirir. **Avı durdur** hesap genelinde savaşı durdurur.
+
+Ayarlar → Karakterim bölümündeki kişilik ve arkadaşlık geçmişi RPG kahramanının sosyal tepkilerini belirler. Sınıf seçmeden önce başlangıç görünümünü, sonrasında kahramanın kendi ekipmanını görürsün. Özel mesajların içeriği balonlarda gösterilmez.
 
 ## Sınıflar ve ilerleme
 
@@ -57,10 +59,10 @@ Dört sınıfın kadın ve erkek seçenekleriyle iki saç stili var. Savaşta ve
 
 Çantada bir eşyanın üzerine gelerek kahramanında nasıl görüneceğini inceleyebilirsin. [Ekipman atölyesinde](https://92.6.56.131/tosba/08a3dd8d23f7491f-v2/ekipman-01.html) geliştirme seviyelerini ücretsiz deneyebilirsin. Önizleme oyun hesabına yazılmaz.
 
-Sunucudaki sıra ve ortak zaman damgası iki çapraz sıradaki konumu ve hamleleri belirler. Ekran daraldığında aralık küçülür. Görev çubuğunun üzerinde sadece karakter ve efektlerin kendi küçük pencereleri çizilir. Saniyede sekiz animasyon adımı kullanılır. Aynı anda birden fazla sandık açılırsa son açılış, birden fazla takas olursa son teslim animasyonu gösterilir. Tüm ödüller ayrı hesaplanır.
+Sunucu ilk avı ve sonraki karşılaşmaları 3–4 dakika arayla planlar. Canavarın türünü, ortak başlangıç zamanını ve ekran genişliğine göre konumunu belirler. Kahramanlar üç saniyede hedefe yaklaşır. Aynı anda tek av yapılır. Ses kanalından ayrılınca kişisel avın bekleme süresi baştan başlar. Görev çubuğunun üzerinde sadece karakter ve efektlerin kendi küçük pencereleri çizilir. Saniyede sekiz animasyon adımı kullanılır. Aynı anda birden fazla sandık açılırsa son açılış, birden fazla takas olursa son teslim animasyonu gösterilir. Tüm ödüller ayrı hesaplanır.
 
 ## Kayıt ve senkronizasyon
 
-Sunucu her ses kanalı için saniyede bir savaş turu hesaplar. Her oyuncu aynı zaman damgalı sonucu alır. İstemciler animasyonu yerel olarak çizer. Geciken karelerin ardından yeni tur verisiyle devam edilir. Ağ gecikmesi ve ekran yenileme hızı görüntünün birkaç kare farklı başlamasına yol açabilir.
+Sunucu etkin her karşılaşma için saniyede bir savaş turu hesaplar. Her oyuncu aynı zaman damgalı sonucu alır. İstemciler animasyonu yerel olarak çizer. Geciken karelerin ardından yeni tur verisiyle devam edilir. Ağ gecikmesi ve ekran yenileme hızı görüntünün birkaç kare farklı başlamasına yol açabilir.
 
 Av ilerlemesi yaklaşık 10 saniyede bir ve normal oturum kapanışında SQLite'a yazılır. Sunucu beklenmedik şekilde kapanırsa son kayıt sonrasındaki av ilerlemesi kaybolabilir. Takaslar ve kasa işlemleri kendi veritabanı işlemlerinde kaydedilir.

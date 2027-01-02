@@ -1,8 +1,8 @@
 //! Voice companions. Only the existing UI heartbeat drives these passive windows.
 use super::*;
 mod battle;
-mod equipment;
 mod conversation;
+mod equipment;
 mod motion;
 mod stage;
 use motion::Fx;
@@ -220,17 +220,26 @@ impl Surface {
         let mid = W / 2;
         let width = p.width.min(W) - 4;
         let base = H - SPRITE + p.dy;
-        let label = if p.rpg.in_formation() {base - 2} else { (base
-            + if matches!(p.frame, 4 | 7 | 10 | 11 | 13) {
-                7
-            } else {
-                -4
-            })
-        .max(72) };
+        let label = if p.rpg.in_formation() {
+            base - 8
+        } else {
+            (base
+                + if matches!(p.frame, 4 | 7 | 10 | 11 | 13) {
+                    7
+                } else {
+                    -4
+                })
+            .max(72)
+        };
         GdiFlush();
         std::slice::from_raw_parts_mut(self.bits, (W * H) as usize).fill(CLEAR);
         if let Some(name) = p.rpg.enemy_name() {
-            let r = rect(mid - 82, base - if p.rpg.world_boss(){72}else{60}, 164, 19);
+            let r = rect(
+                mid - 82,
+                base - if p.rpg.world_boss() { 72 } else { 60 },
+                164,
+                19,
+            );
             draw(dc, self.fonts.small, TEXT, name, r, LINE_TEXT | DT_CENTER);
         } else if !a.local && (p.names || p.talk) {
             let n = width.min((a.label().chars().count() as i32 * 9 + 24).clamp(52, 144));
@@ -308,38 +317,38 @@ impl Surface {
         if p.rpg.behind(pixels, p.left, base) {
             return;
         }
-        if !p.rpg.dress(pixels,p.left,base) {
-        let frame=art(a.skin,p.frame);
-        for (i, px) in frame.chunks_exact(4).enumerate() {
-            let y = base
-                + if p.act.id == 16 && p.act.role == 0 {
-                    24 + (i as i32 / 64) * 5 / 8
-                } else {
-                    i as i32 / 64
-                };
-            if y >= H {
-                break;
+        if !p.rpg.dress(pixels, p.left, base) {
+            let frame = art(a.skin, p.frame);
+            for (i, px) in frame.chunks_exact(4).enumerate() {
+                let y = base
+                    + if p.act.id == 16 && p.act.role == 0 {
+                        24 + (i as i32 / 64) * 5 / 8
+                    } else {
+                        i as i32 / 64
+                    };
+                if y >= H {
+                    break;
+                }
+                if px[3] == 0 {
+                    continue;
+                }
+                if (p.act.id == 94 && ((i * 71 + i / 64 * 5) % 10) < p.act.tick as usize)
+                    || (p.act.id == 95
+                        && p.act.role == 0
+                        && ((i * 71 + i / 64 * 5) % 12) > p.act.tick as usize)
+                {
+                    continue;
+                }
+                let col = i as i32 % 64;
+                let dx = if p.left { 31 - col } else { col - 32 };
+                let x = mid
+                    + if p.act.id == 16 && p.act.role == 0 {
+                        dx * 5 / 8
+                    } else {
+                        dx
+                    };
+                pixels[(y * W + x) as usize] = u32::from_le_bytes(px.try_into().unwrap());
             }
-            if px[3] == 0 {
-                continue;
-            }
-            if (p.act.id == 94 && ((i * 71 + i / 64 * 5) % 10) < p.act.tick as usize)
-                || (p.act.id == 95
-                    && p.act.role == 0
-                    && ((i * 71 + i / 64 * 5) % 12) > p.act.tick as usize)
-            {
-                continue;
-            }
-            let col = i as i32 % 64;
-            let dx = if p.left { 31 - col } else { col - 32 };
-            let x = mid
-                + if p.act.id == 16 && p.act.role == 0 {
-                    dx * 5 / 8
-                } else {
-                    dx
-                };
-            pixels[(y * W + x) as usize] = u32::from_le_bytes(px.try_into().unwrap());
-        }
         }
         p.rpg.front(pixels, p.left, base, p.frame);
         motion::effects(pixels, p, base, a.skin);
@@ -442,7 +451,9 @@ impl Drop for Surface {
 }
 
 pub(super) fn mob_tile(id: u8) -> usize {
-    74 + crate::game::MOBS.get(id as usize).map_or(0, |m| m.1 as usize)
+    74 + crate::game::MOBS
+        .get(id as usize)
+        .map_or(0, |m| m.1 as usize)
 }
 fn art(skin: usize, frame: usize) -> &'static [u8] {
     if skin >= 10 {
@@ -585,11 +596,15 @@ impl Crew {
     }
     pub(super) fn message(&mut self, members: &[Member], me: Option<&str>, name: &str, text: &str) {
         let s = settings::get();
-        if !s.crew || !s.crew_chat || !in_call(members, me) {
+        if !s.crew || !s.crew_chat {
             return;
         }
         let now = Instant::now();
-        self.sync(members, me, now);
+        if in_call(members, me) {
+            self.sync(members, me, now);
+        } else if me != Some(name) {
+            return;
+        }
         if self.secret.as_ref().is_some_and(|w| w.involves(name)) {
             self.secret = None;
         }
@@ -634,7 +649,7 @@ impl Crew {
         let sharing = members
             .iter()
             .any(|m| m.sharing && Some(m.name.as_str()) == me);
-        if !s.crew {
+        if !s.crew && !s.rpg {
             if !self.actors.is_empty()
                 || self.preview_until.is_some()
                 || self.surface.is_some()
@@ -645,10 +660,13 @@ impl Crew {
             }
             return;
         }
-        let down = in_call(members, me)
+        let voice = in_call(members, me);
+        self.arena.advance(self.time(now));
+        let solo = self.arena.context(voice, s.rpg) && (s.rpg || s.crew);
+        let down = (voice || solo)
             && (1..=254).contains(&s.crew_key)
             && GetAsyncKeyState(s.crew_key as i32) < 0;
-        if self.preview_until.is_some_and(|end| now >= end) && !in_call(members, me) {
+        if self.preview_until.is_some_and(|end| now >= end) && !voice && !solo {
             self.reset();
             return;
         }
@@ -663,7 +681,7 @@ impl Crew {
         }
         // A local preview never joins voice, starts audio or changes the server roster.
         let demo;
-        let members = if preview && !in_call(members, me) {
+        let members = if (preview || solo) && !voice {
             let Some(name) = me else {
                 self.reset();
                 return;
@@ -808,7 +826,7 @@ impl Crew {
             .filter(|a| a.departure.is_none())
             .count()
             .max(1) as i32;
-        self.arena.advance(time);
+        let combat = self.arena.fighting();
         self.arena
             .draw_enemy(time, &self.actors, area, sharing, resized, surface);
         let lane = (area.right - area.left) / count;
@@ -818,6 +836,11 @@ impl Crew {
                 .iter()
                 .any(|m| m.voice && !m.muted && &m.name == name)
         });
+        if !s.crew {
+            self.secret = None;
+            self.scene = None;
+            self.pulses.clear();
+        }
         let secret = self
             .secret
             .as_ref()
@@ -828,24 +851,30 @@ impl Crew {
         let pair = secret
             .map(|w| w.pair)
             .or_else(|| conversation::partners(&self.actors, &self.pulses, time));
-        let guest =
-            if count > 1 && start > 0 && self.clock.is_some() && ms < 3200 && secret.is_none() {
-                self.actors
-                    .iter()
-                    .rposition(|a| a.departure.is_none() && a.since == start)
-            } else {
-                None
-            };
+        let guest = if s.crew
+            && count > 1
+            && start > 0
+            && self.clock.is_some()
+            && ms < 3200
+            && secret.is_none()
+        {
+            self.actors
+                .iter()
+                .rposition(|a| a.departure.is_none() && a.since == start)
+        } else {
+            None
+        };
         let step =
             ((area.right - area.left).max(600) as f32 * elapsed.as_secs_f32().min(0.3) * 0.48)
                 .max(1.) as i32;
         for (i, a) in self.actors.iter_mut().enumerate() {
-            if !s.crew_chat && a.bubble.take().is_some() {
+            if (!s.crew || !s.crew_chat) && a.bubble.take().is_some() {
                 a.previous = None;
             }
-            let talk = members
-                .iter()
-                .any(|m| m.name == a.name && m.voice && m.speaking && !m.muted);
+            let talk = s.crew
+                && members
+                    .iter()
+                    .any(|m| m.name == a.name && m.voice && m.speaking && !m.muted);
             let center = area.left + lane * i as i32 + lane / 2;
             let old = a.x;
             let mut p = a.pose(now, talk, s.crew_names, width);
@@ -856,7 +885,7 @@ impl Crew {
                 }
                 if let Some(guest) = guest {
                     a.greet(&mut p, ms, i, guest, center, lane, step);
-                } else {
+                } else if s.crew {
                     a.sample(
                         ms,
                         i,
@@ -887,9 +916,30 @@ impl Crew {
                 let chatting = pair.is_some_and(|(first, second)| i == first || i == second);
                 self.arena
                     .style(time, a, &mut p, area, guest.is_none() && !chatting);
-                self.arena.social(time, a, &mut p, area, guest.is_none() && !chatting, i, count);
+                if !combat && old != i32::MIN && !resized {
+                    a.x = old + (a.x - old).clamp(-step, step);
+                }
+                self.arena.social(
+                    time,
+                    a,
+                    &mut p,
+                    area,
+                    guest.is_none() && !chatting,
+                    i,
+                    count,
+                );
+                if a.local && self.trial.is_some() {
+                    p.rpg.preview(a.skin);
+                }
+            } else {
+                if let Some(previous) = a.previous {
+                    p.rpg = previous.rpg;
+                } else {
+                    p.rpg.preview(a.skin);
+                }
+                p.rpg.depart(p.act);
             }
-            if a.local && time < self.muted_warning && a.departure.is_none() {
+            if s.crew && a.local && time < self.muted_warning && a.departure.is_none() {
                 p.act.id = 43;
                 p.act.tick = (time / 125 % 16) as u8;
                 p.act.role = 0;
@@ -923,29 +973,94 @@ unsafe fn fullscreen(hwnd: HWND, monitor: RECT) -> bool {
         && origin.x + r.right >= monitor.right
         && origin.y + r.bottom >= monitor.bottom
 }
-pub(super) unsafe fn hero_portrait(dc:HDC,a:&crate::game::Hero,class:u8,preview:Option<&crate::game::Item>,x:i32,y:i32,size:i32,bg:u32) {
-    let mut gear=[None;15];
-    for obj in a.items.iter().filter(|i|i.equipped).chain(preview) {
-        if let Some(slot)=gear.get_mut(obj.slot as usize){*slot=Some((obj.rarity,obj.plus,obj.kind))}
+pub(super) unsafe fn hero_portrait(
+    dc: HDC,
+    a: &crate::game::Hero,
+    class: u8,
+    preview: Option<&crate::game::Item>,
+    x: i32,
+    y: i32,
+    size: i32,
+    bg: u32,
+) {
+    let mut gear = [None; 15];
+    for obj in a.items.iter().filter(|i| i.equipped).chain(preview) {
+        if let Some(slot) = gear.get_mut(obj.slot as usize) {
+            *slot = Some((obj.rarity, obj.plus, obj.kind))
+        }
     }
-    if a.level==0 && preview.is_none(){
-        for slot in [1,5,8] {gear[slot]=Some((0,1,0))}
-        if class==1{gear[6]=gear[5]}
+    if a.level == 0 && preview.is_none() {
+        for slot in [1, 5, 8] {
+            gear[slot] = Some((0, 1, 0))
+        }
+        if class == 1 {
+            gear[6] = gear[5]
+        }
     }
-    let mut pixels=[bg;equipment::WIDTH*equipment::HEIGHT];
-    equipment::compose(&mut pixels,class,a.look,&gear,0);
-    let wide=gear[8].is_some_and(|g|g.1>=7)||gear[14].is_some();
-    let side=if wide{80}else{68};
-    let h=size*64/side;
-    let mut info=BITMAPINFO::default();
-    info.bmiHeader=BITMAPINFOHEADER{biSize:40,biWidth:96,biHeight:-64,biPlanes:1,biBitCount:32,..Default::default()};
-    StretchDIBits(dc,x,y+(size-h)/2,size,h,(96-side)/2,0,side,64,pixels.as_ptr().cast(),&info,DIB_RGB_COLORS,SRCCOPY);
+    let mut pixels = [bg; equipment::WIDTH * equipment::HEIGHT];
+    equipment::compose(&mut pixels, class, a.look, &gear, 0);
+    let wide = gear[8].is_some_and(|g| g.1 >= 7) || gear[14].is_some();
+    let side = if wide { 80 } else { 68 };
+    let h = size * 64 / side;
+    let mut info = BITMAPINFO::default();
+    info.bmiHeader = BITMAPINFOHEADER {
+        biSize: 40,
+        biWidth: 96,
+        biHeight: -64,
+        biPlanes: 1,
+        biBitCount: 32,
+        ..Default::default()
+    };
+    StretchDIBits(
+        dc,
+        x,
+        y + (size - h) / 2,
+        size,
+        h,
+        (96 - side) / 2,
+        0,
+        side,
+        64,
+        pixels.as_ptr().cast(),
+        &info,
+        DIB_RGB_COLORS,
+        SRCCOPY,
+    );
 }
-pub(super) unsafe fn item_icon(dc:HDC,class:u8,obj:&crate::game::Item,x:i32,y:i32,size:i32,bg:u32){
-    let pixels=equipment::icon(class,obj.slot,obj.plus,bg);
-    let mut info=BITMAPINFO::default();
-    info.bmiHeader=BITMAPINFOHEADER{biSize:40,biWidth:32,biHeight:-32,biPlanes:1,biBitCount:32,..Default::default()};
-    StretchDIBits(dc,x,y,size,size,0,0,32,32,pixels.as_ptr().cast(),&info,DIB_RGB_COLORS,SRCCOPY);
+pub(super) unsafe fn item_icon(
+    dc: HDC,
+    class: u8,
+    obj: &crate::game::Item,
+    x: i32,
+    y: i32,
+    size: i32,
+    bg: u32,
+) {
+    let pixels = equipment::icon(class, obj.slot, obj.plus, bg);
+    let mut info = BITMAPINFO::default();
+    info.bmiHeader = BITMAPINFOHEADER {
+        biSize: 40,
+        biWidth: 32,
+        biHeight: -32,
+        biPlanes: 1,
+        biBitCount: 32,
+        ..Default::default()
+    };
+    StretchDIBits(
+        dc,
+        x,
+        y,
+        size,
+        size,
+        0,
+        0,
+        32,
+        32,
+        pixels.as_ptr().cast(),
+        &info,
+        DIB_RGB_COLORS,
+        SRCCOPY,
+    );
 }
 
 pub(super) unsafe fn portrait(
@@ -966,9 +1081,24 @@ pub(super) unsafe fn portrait(
         biBitCount: 32,
         ..Default::default()
     };
+    if skin < 10 {
+        let hero = crate::game::Hero {
+            look: (skin / 4) as u8,
+            ..Default::default()
+        };
+        hero_portrait(dc, &hero, (skin % 4) as u8, None, x, y, size, bg);
+        return;
+    }
+    let mask = (74..134)
+        .contains(&skin)
+        .then(|| equipment::ground(skin - 74 + 16, 64, art(skin, pose)));
     let mut buf = [0u32; 64 * 64];
-    for (dst, src) in buf.iter_mut().zip(art(skin, pose).chunks_exact(4)) {
-        *dst = if src[3] == 0 {
+    for (i, (dst, src)) in buf
+        .iter_mut()
+        .zip(art(skin, pose).chunks_exact(4))
+        .enumerate()
+    {
+        *dst = if src[3] == 0 || mask.is_some_and(|m| i / 64 >= m.0[i % 64] as usize) {
             bg
         } else {
             u32::from_le_bytes(src.try_into().unwrap())
@@ -1156,6 +1286,42 @@ mod tests {
         assert!(!Visibility::default().hidden(true, false, false));
     }
     #[test]
+    fn solo_without_voice_uses_the_same_actor() {
+        unsafe {
+            let mut c = Crew::default();
+            let mut members = room();
+            members.truncate(1);
+            members[0].voice = false;
+            let settings = Settings::default();
+            c.bounds = Some((
+                MONITORINFO {
+                    rcWork: rect(-30000, -30000, 1280, 720),
+                    ..Default::default()
+                },
+                Instant::now(),
+            ));
+            c.clock(100000, Instant::now());
+            c.battle(crate::game::Battle {
+                at: 99900,
+                solo: true,
+                party: vec![crate::game::Fighter {
+                    name: "Oyuncu0".into(),
+                    level: 1,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            });
+            c.update(null_mut(), &members, Some("Oyuncu0"), &settings);
+            assert_eq!(c.actors.len(), 1);
+            assert!(c.actors[0].previous.unwrap().rpg.costume);
+            let hwnd = c.actors[0].window;
+            members[0].voice = true;
+            c.update(null_mut(), &members, Some("Oyuncu0"), &settings);
+            assert_eq!(c.actors.len(), 1);
+            assert_eq!(c.actors[0].window, hwnd);
+        }
+    }
+    #[test]
     fn solo_window_is_visible_and_topmost() {
         // Exercise the real update path outside the virtual desktop without covering user windows.
         unsafe {
@@ -1180,7 +1346,8 @@ mod tests {
             let mut r = RECT::default();
             assert_ne!(GetWindowRect(hwnd, &mut r), 0);
             assert_eq!(r.bottom, info.rcWork.bottom);
-            assert_eq!(r.left + W / 2, info.rcWork.left + 640);
+            assert!((info.rcWork.left + 48..=info.rcWork.right - 48).contains(&(r.left + W / 2)));
+            assert!(c.actors[0].previous.unwrap().rpg.costume);
             c.actors[0].arrival = Instant::now() - Duration::from_secs(1);
             c.last = None;
             c.update(null_mut(), &members, Some("Oyuncu0"), &s);
@@ -1190,6 +1357,7 @@ mod tests {
             assert!(IsWindowVisible(hwnd) == 0 || c.actors[0].excluded);
             members[0].sharing = false;
             s.crew = false;
+            s.rpg = false;
             c.update(null_mut(), &members, Some("Oyuncu0"), &s);
             assert_eq!(IsWindow(hwnd), 0);
             c.locate();
@@ -1197,6 +1365,7 @@ mod tests {
             c.update(null_mut(), &[], Some("Oyuncu0"), &s);
             assert!(c.actors.is_empty() && c.surface.is_none() && c.preview_until.is_none());
             s.crew = true;
+            s.rpg = true;
             c.locate();
             c.bounds = Some((info, Instant::now()));
             c.update(null_mut(), &[], Some("Oyuncu0"), &s);

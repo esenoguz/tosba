@@ -9,6 +9,7 @@ pub type Frame = [u32; WIDTH * HEIGHT];
 
 #[derive(Clone, Copy)]
 struct Sprite {
+    id: usize,
     w: usize,
     h: usize,
     p: &'static [u8],
@@ -18,6 +19,7 @@ fn tile(id: usize) -> Sprite {
     let start = u32::from_le_bytes(header[..4].try_into().unwrap()) as usize;
     let (w, h) = (header[4] as usize, header[5] as usize);
     Sprite {
+        id,
         w,
         h,
         p: &ATLAS[start..start + 4 * w * h],
@@ -31,8 +33,43 @@ fn item(class: u8, slot: usize, level: u8, icon: bool) -> Sprite {
     };
     tile(16 + 2 * (family * 11 + level.min(10) as usize) + icon as usize)
 }
+// A single, lazily computed silhouette per atlas entry. Cut at the first
+// grass row of each column, keeping boot tips and paws at different heights.
+pub(super) fn ground(id: usize, w: usize, pixels: &[u8]) -> &'static ([u8; 64], usize) {
+    use std::sync::OnceLock;
+    static LIMITS: [OnceLock<([u8; 64], usize)>; 76] = [const { OnceLock::new() }; 76];
+    LIMITS[id].get_or_init(|| {
+        let mut limits = [0u8; 64];
+
+        for (x, limit) in limits.iter_mut().enumerate().take(w) {
+            for y in 0..55 {
+                let px = &pixels[(y * w + x) * 4..];
+                if px[3] == 0 {
+                    continue;
+                }
+                let (b, g, r) = (px[0] as u32, px[1] as u32, px[2] as u32);
+                if y >= 39 && g > 40 && g * 10 > r * 9 && g * 10 > b * 15 {
+                    break;
+                }
+                *limit = (y + 1) as u8;
+            }
+        }
+        // Remove one-pixel spikes caused by isolated highlights in the turf.
+        let raw = limits;
+        for x in 1..w - 1 {
+            let mut neighbours = [raw[x - 1], raw[x], raw[x + 1]];
+            neighbours.sort_unstable();
+            if raw[x] > neighbours[1] + 2 {
+                limits[x] = neighbours[1];
+            }
+        }
+        let foot = limits.iter().copied().max().unwrap_or(0) as usize;
+        (limits, foot)
+    })
+}
 impl Sprite {
     fn blit(&self, dst: &mut Frame, center: i32, y: i32, flip: bool) {
+        let body = self.id < 16;
         let left = WIDTH as i32 / 2 + center - self.w as i32 / 2;
         for (j, row) in self.p.chunks_exact(self.w * 4).enumerate() {
             let yy = y + j as i32;
@@ -41,6 +78,16 @@ impl Sprite {
             }
             let line = &mut dst[yy as usize * WIDTH..][..WIDTH];
             for (i, px) in row.chunks_exact(4).enumerate() {
+                if body && j >= 39 {
+                    let (b, g, r) = (px[0] as u32, px[1] as u32, px[2] as u32);
+                    let dx = i as i32 - self.w as i32 / 2;
+                    if j >= 54
+                        || (j >= 45 && !(-10..=16).contains(&dx))
+                        || (g * 10 > r * 9 && g * 10 > b * 14)
+                    {
+                        continue;
+                    }
+                }
                 if px[3] == 0 {
                     continue;
                 }
